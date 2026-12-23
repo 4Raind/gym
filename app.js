@@ -172,11 +172,12 @@ async function saveClips(j) {
   try {
     l = arr(j.items).slice(0, 12).map((x, i) => { const s = atob(x.v), b = new Uint8Array(s.length); for (let k = 0; k < s.length; k++) b[k] = s.charCodeAt(k); if (b.length < 1000) throw 0; return { t: String(x.t), p: String(x.p), u: `media/my-${i + 1}.mp4`, b }; });
     if (!l.length) throw 0;
-  } catch (e) { toast("Файл с видео повреждён"); return; }
+  } catch (e) { say("Файл с видео повреждён", "Скачай gym-kegel.json из чата с ботом ещё раз, до конца: он весит 8 МБ."); return; }
   try {   // каждый ролик отдельно: один большой кусок Safari теряет
     const c = await caches.open("my-kegel"); for (const x of l) await c.put(x.u, new Response(new Blob([x.b], { type: "video/mp4" }), { headers: { "Content-Type": "video/mp4" } }));
     clips = l.map(({ t, p, u }) => ({ t, p, u })); await c.put("media/my.json", new Response(JSON.stringify(clips)));
-  } catch (e) { toast("Не получилось сохранить: мало места"); return; }
+    for (const x of l) { const r = await c.match(x.u); if (!r || (await r.blob()).size !== x.b.length) throw Error("ролик не записался"); }
+  } catch (e) { say("Видео не сохранились", "Проверь, есть ли место на телефоне. Причина: " + e.message); return; }
   tab = "kegel"; page = result = null; mini = true; render(); const k = $(".kset"); if (k) k.scrollIntoView(); toast("Видео сохранены в телефоне");
 }
 async function readClips() {
@@ -184,10 +185,10 @@ async function readClips() {
 }
 function load(text, sure) {
   const m = /GYMW\s*(\{[\s\S]*\})/.exec(text);
-  let j; try { j = JSON.parse(m ? m[1] : text); } catch (e) { toast("Не похоже на данные для приложения"); return; }
+  let j; try { j = JSON.parse(m ? m[1] : text); } catch (e) { say("Файл не подошёл", "Нужен файл gym-start.json или gym-kegel.json из чата с ботом."); return; }
   if (m) { const c = cleanCoach(j); S.coach = { ...S.coach, ...c }; save(); render(); toast("Новые веса загружены: " + Object.keys(c).length); return; }
   if (j && j.gymKegel) { saveClips(j); return; }
-  if (!j || !j.gymStart) { toast("Это не файл приложения"); return; }
+  if (!j || !j.gymStart) { say("Файл не подошёл", "Нужен файл gym-start.json или gym-kegel.json из чата с ботом."); return; }
   if (Object.keys(S.log).length && !sure) { ask("Заменить записи?", "В приложении уже есть тренировки. Их заменят данные из файла.", "Заменить", () => load(text, true)); return; }
   const log = {}; for (const e in j.log || {}) if (EX[e]) log[e] = arr(j.log[e]).filter(goodSet).map(({ d, w, r }) => ({ d, w, r }));
   const day = n => !!dayBy(n);
@@ -306,7 +307,7 @@ const vMore = () => { const dirty = Object.keys(S.dirty).sort(); return `<header
   <button class="${dirty.length ? "go" : ""} full" data-a="send">Отправить отчёт</button><button class="plain" data-a="sendall">Отправить ещё раз за 7 дней</button>
   <h2>Веса от Claude</h2><p class="dim">Скопируй в чате с ботом сообщение, которое начинается с GYMW.</p><button class="full" data-a="clip">Вставить скопированное</button>
   <h2>Копия записей</h2><p class="dim">Записи лежат только в этом телефоне. Раз в неделю сохраняй копию.</p><div class="two"><button data-a="backup">Сохранить</button><button data-a="file">Загрузить</button></div>
-  <p class="dim gap" id="off"></p>`; };
+  <h2>Приложение</h2><p class="dim" id="off"></p><button class="full" data-a="upd">Проверить обновление</button>`; };
 const vInstall = () => `<header class="top"><img src="icon-180.png" width="84" height="84" alt="" class="logo"><h1>Поставь 30&nbsp;MASS на&nbsp;экран</h1><p class="dim">Это нужно один раз. Потом интернет не понадобится.</p></header>
   <ol class="how"><li>Открой эту страницу в Safari</li><li>Нажми «Поделиться» ${ic("more")}</li><li>Выбери «На экран „Домой“»</li><li>Нажми «Добавить» и открой 30 MASS с экрана</li></ol><button class="full" data-a="link">Скопировать ссылку для Safari</button>`;
 
@@ -315,6 +316,7 @@ let onYes = null, pad = null;
 function sheet(html, top) { const d = $("#sheet"); d.className = top ? "high" : ""; d.innerHTML = `<div tabindex="-1" autofocus>${html}</div>`; if (!d.open) d.showModal(); }
 const closeSheet = () => { const d = $("#sheet"); if (d.open) d.close(); };
 function ask(h, p, yes, fn) { onYes = fn; sheet(`<h2>${esc(h)}</h2><p>${esc(p)}</p><div class="two"><button data-a="close">Отмена</button><button class="go" data-a="yes">${esc(yes)}</button></div>`); }
+const say = (h, p) => sheet(`<h2>${esc(h)}</h2><p>${esc(p)}</p><button class="full" data-a="close">Понятно</button>`);
 function openPad(k) {
   const label = k === "bw" ? "Вес тела, кг" : k === "w" ? "Вес, кг" : EX[open].timed ? "Секунды" : "Повторы"; pad = { k, s: "" };
   sheet(`<p class="dim mid">${label}</p><output id="padv">${k === "bw" ? "0" : k === "w" ? kg(form.w) : form.r}</output><div class="pad">${[1, 2, 3, 4, 5, 6, 7, 8, 9, k === "r" ? "" : ",", 0, "del"].map(c => c === "" ? "<span></span>" : `<button data-a="key" data-v="${c}"${c === "del" ? ' aria-label="Стереть"' : ""}>${c === "del" ? "⌫" : c}</button>`).join("")}</div><div class="two"><button data-a="close">Отмена</button><button class="go" data-a="padok">Готово</button></div>`);
@@ -349,8 +351,8 @@ function render() {
 }
 async function offline() {
   const el = $("#off"); if (!el || !window.caches) return;
-  const ok = navigator.serviceWorker && navigator.serviceWorker.controller && (await caches.keys()).some(k => k.startsWith("gym-"));
-  el.textContent = ok ? "Приложение загружено и работает без интернета." : "Загружаю в телефон. Подержи приложение открытым с интернетом.";
+  const ver = (await caches.keys()).filter(k => k.startsWith("gym-")).pop(), ok = navigator.serviceWorker && navigator.serviceWorker.controller && ver;
+  el.textContent = ok ? `Загружено и работает без интернета. Версия ${ver.slice(4, 8)}.` : "Загружаю в телефон. Подержи приложение открытым с интернетом.";
 }
 const go = p => { page = p; closeSheet(); scrollTo(0, 0); render(); };
 const bump = (k, v) => { form[k] = Math.max(k === "w" ? 0 : 1, Math.min(k === "w" ? 400 : EX[open].timed ? 600 : 100, form[k] + v)); $("#" + k).textContent = k === "w" ? kg(form.w) : form.r; };
@@ -382,7 +384,11 @@ const ACT = {
   clip: async () => { let t = ""; try { t = await navigator.clipboard.readText(); } catch (e) { /* нет доступа: вставит вручную */ } if (/GYMW/.test(t)) { load(t); return; } sheet(`<h2>Вставь сообщение</h2><textarea id="nt" rows="4" aria-label="Сообщение GYMW" placeholder="GYMW {…}"></textarea><div class="two"><button data-a="close">Отмена</button><button class="go" data-a="paste">Загрузить</button></div>`, true); },
   paste: () => { const t = $("#nt").value; if (!/GYMW/.test(t)) { toast("Нужно сообщение, которое начинается с GYMW"); return; } closeSheet(); load(t); },
   link: async () => { try { await navigator.clipboard.writeText(location.origin + location.pathname); toast("Ссылка скопирована, вставь её в Safari"); } catch (e) { toast("Скопируй адрес вручную"); } },
-  file: () => { const i = document.createElement("input"); i.type = "file"; i.accept = ".json,application/json"; i.onchange = async () => i.files[0] && load(await i.files[0].text()); i.click(); },
+  file: () => { const i = $("#file"); i.value = ""; i.click(); },
+  upd: async () => {
+    const r = navigator.serviceWorker && await navigator.serviceWorker.getRegistration(); if (!r) { toast("Открой приложение с интернетом"); return; }
+    try { await r.update(); toast(r.installing || r.waiting ? "Обновляю, подожди минуту" : "Уже последняя версия"); } catch (e) { toast("Нет интернета, попробуй позже"); }
+  },
 };
 document.addEventListener("click", e => {
   if (e.target.id === "sheet") { closeSheet(); return; }
@@ -390,7 +396,18 @@ document.addEventListener("click", e => {
   if (!audio) { const A = window.AudioContext || window.webkitAudioContext; if (A) audio = new A(); } if (audio && audio.state !== "running") audio.resume().catch(() => {});
   ACT[b.dataset.a](b.dataset.v);
 });
-document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") { drawTimer(); wake(); if (!S.W && !K && !$("#sheet").open) render(); } });
+// поле файла постоянно лежит на странице: временное айфон может выбросить, пока открыт выбор файла
+$("#file").addEventListener("change", async () => {
+  const f = $("#file").files[0]; if (!f) return;
+  sheet(`<h2>Загружаю файл</h2><p class="dim">${esc(f.name)}, ${(f.size / 1e6).toFixed(1)} МБ</p>`);
+  let t; try { t = await new Response(f).text(); } catch (e) { say("Файл не прочитался", `${f.name}: ${e.message}. Сохрани его в «Файлы» на айфоне и попробуй ещё раз.`); return; }
+  closeSheet(); load(t);
+});
+document.addEventListener("error", e => {   // если ролик не играет, это видно словами, а не чёрным экраном
+  const v = e.target; if (v.tagName !== "VIDEO" || !v.closest(".kset") || v.nextElementSibling.querySelector(".bad")) return;
+  v.nextElementSibling.insertAdjacentHTML("beforeend", `<p class="bad">Видео не открылось, код ${v.error ? v.error.code : "?"}</p>`);
+}, true);
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") { if (navigator.serviceWorker) navigator.serviceWorker.getRegistration().then(r => r && r.update()).catch(() => {}); drawTimer(); wake(); if (!S.W && !K && !$("#sheet").open) render(); } });
 setInterval(() => S.T && drawTimer(), 250);
 if (S.W && S.W.d !== iso()) { if (exs(S.W.n).some(e => setsOf(e, S.W.d).length)) mini = true; else { S.W = S.T = null; save(); } }
 if (S.W) wake();
