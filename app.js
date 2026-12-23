@@ -165,10 +165,28 @@ function cleanCoach(c) {
   }
   return out;
 }
+// Ролики Кегеля не лежат на открытой странице: Ринат загружает их файлом, они живут только в памяти телефона
+let clips = [];
+async function saveClips(j) {
+  let l;
+  try {
+    l = arr(j.items).slice(0, 12).map((x, i) => { const s = atob(x.v), b = new Uint8Array(s.length); for (let k = 0; k < s.length; k++) b[k] = s.charCodeAt(k); if (b.length < 1000) throw 0; return { t: String(x.t), p: String(x.p), u: `media/my-${i + 1}.mp4`, b }; });
+    if (!l.length) throw 0;
+  } catch (e) { toast("Файл с видео повреждён"); return; }
+  try {   // каждый ролик отдельно: один большой кусок Safari теряет
+    const c = await caches.open("my-kegel"); for (const x of l) await c.put(x.u, new Response(new Blob([x.b], { type: "video/mp4" }), { headers: { "Content-Type": "video/mp4" } }));
+    clips = l.map(({ t, p, u }) => ({ t, p, u })); await c.put("media/my.json", new Response(JSON.stringify(clips)));
+  } catch (e) { toast("Не получилось сохранить: мало места"); return; }
+  tab = "kegel"; page = result = null; mini = true; render(); const k = $(".kset"); if (k) k.scrollIntoView(); toast("Видео сохранены в телефоне");
+}
+async function readClips() {
+  try { const r = await (await caches.open("my-kegel")).match("media/my.json"); if (r) { clips = await r.json(); if (tab === "kegel" && !K) render(); } } catch (e) { /* роликов ещё нет */ }
+}
 function load(text, sure) {
   const m = /GYMW\s*(\{[\s\S]*\})/.exec(text);
   let j; try { j = JSON.parse(m ? m[1] : text); } catch (e) { toast("Не похоже на данные для приложения"); return; }
   if (m) { const c = cleanCoach(j); S.coach = { ...S.coach, ...c }; save(); render(); toast("Новые веса загружены: " + Object.keys(c).length); return; }
+  if (j && j.gymKegel) { saveClips(j); return; }
   if (!j || !j.gymStart) { toast("Это не файл приложения"); return; }
   if (Object.keys(S.log).length && !sure) { ask("Заменить записи?", "В приложении уже есть тренировки. Их заменят данные из файла.", "Заменить", () => load(text, true)); return; }
   const log = {}; for (const e in j.log || {}) if (EX[e]) log[e] = arr(j.log[e]).filter(goodSet).map(({ d, w, r }) => ({ d, w, r }));
@@ -277,9 +295,11 @@ function line(ws) {
   return `<svg class="line" viewBox="0 0 320 66" role="img" aria-label="Вес тела от ${kg(v[0])} до ${kg(v[v.length - 1])} кг"><polyline points="${v.map((q, i) => X(i) + "," + Y(q)).join(" ")}"/><circle cx="${X(v.length - 1)}" cy="${Y(v[v.length - 1])}" r="5"/></svg>`;
 }
 const holdS = () => week() === 1 ? 5 : week() === 2 ? 8 : 10;
+const vClips = () => `<section class="kset"><h2>Комплекс: 5 упражнений</h2>${clips.length ? `<p class="dim">Каждое 45 секунд, отдых 15. Начни с 1–2 кругов. Вверху сжимай, внизу расслабляй.</p><ol>${clips.map((c, i) => `<li><video src="${c.u}" muted loop playsinline autoplay></video><div><small>${i + 1} из ${clips.length}</small><h3>${esc(c.t)}</h3><p class="dim">${esc(c.p)}</p></div></li>`).join("")}</ol>` : `<p class="dim">Бот прислал файл gym-kegel.json. Сохрани его в «Файлы» и загрузи сюда один раз.</p><button class="full" data-a="file">Загрузить видео</button>`}</section>`;
 const vKegel = () => `<header class="top"><h1>Кегель</h1><p class="dim">10 повторов: ${holdS()} секунд сжать, ${holdS()} расслабить</p></header>
   <div class="ring ${K ? "" : "off"}" id="ring"><div><b id="kn">${K ? "" : "10"}</b><span id="ks">${K ? "" : "повторов"}</span></div></div><p class="dim mid" id="kc">${K ? "" : "Можно сидя, незаметно для других"}</p>
   <button class="${K ? "" : "go"} full" data-a="kegel">${K ? "Остановить" : "Начать"}</button>
+  ${K ? "" : vClips()}
   <section class="tech"><h2>Как делать</h2><ul class="cues"><li>Подтяни промежность вверх и внутрь</li><li>Ягодицы, пресс и бёдра расслаблены</li><li>Дыхание не задерживай</li></ul></section><img class="zone" src="media/kegel_zone.png" alt="Где напрягать: промежность, между мошонкой и задним проходом">`;
 const vMore = () => { const dirty = Object.keys(S.dirty).sort(); return `<header class="top"><h1>Данные</h1></header>
   <h2>Отчёт для Claude</h2><p class="dim">${dirty.length ? "Не отправлено: " + dirty.map(nice).join(", ") : "Всё отправлено"}</p>
@@ -380,3 +400,4 @@ if ("serviceWorker" in navigator) {
   navigator.serviceWorker.addEventListener("controllerchange", () => { if (had && !S.W && !K && !$("#sheet").open) location.reload(); else if (tab === "more") offline(); });
 }
 render();
+readClips();
