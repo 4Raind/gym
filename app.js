@@ -12,7 +12,7 @@ const daysAgo = n => { const t = new Date(); t.setDate(t.getDate() - n); return 
 const EMPTY = { start: null, next_day: 1, log: {}, sessions: [], weights: [], skips: [], notes: [], coach: {}, dirty: {}, W: null, T: null };
 let S = { ...EMPTY };
 try { S = { ...EMPTY, ...JSON.parse(localStorage.getItem(KEY) || "{}") }; } catch (e) { console.error(e); }
-let tab = "today", open = null, form = null;
+let tab = "today", open = null, form = null, page = null, mini = false, pick = null, result = null, lastTap = 0;
 function save() {
   try { localStorage.setItem(KEY, JSON.stringify(S)); }
   catch (e) { toast("Не удалось сохранить: в телефоне нет места"); }
@@ -54,48 +54,58 @@ function target(e, d) {
 const show = (e, s) => EX[e].timed ? s.r + " с" : (s.w ? kg(s.w) + "×" : "") + s.r;
 
 function startDay(n) {
-  S.start = S.start || iso(); S.W = { n, d: iso() }; open = nextEx(); form = null; save(); render(); wake();
+  S.start = S.start || iso(); S.W = { n, d: iso(), t0: Date.now() }; S.T = null; open = nextEx() || exs(n)[0]; form = null; mini = false; page = null; save(); render(); scrollTo(0, 0); wake();
 }
+const okSet = (e, w, r) => w >= 0 && w <= 400 && Number.isInteger(r) && r >= 1 && r <= (EX[e].timed ? 600 : 100);
 function addSet(e, w, r) {
-  if (!(w >= 0 && w <= 400 && Number.isInteger(r) && r >= 1 && r <= (EX[e].timed ? 600 : 100))) { toast("Проверь вес и повторы"); return; }
+  if (!okSet(e, w, r)) { toast("Проверь вес и повторы"); return; }
+  const was = done(e);
   (S.log[e] = S.log[e] || []).push({ d: S.W.d, w, r }); touch(S.W.d); form = null;
-  if (done(e)) {
-    open = nextEx();
-    if (open) startTimer(120, "Дальше: " + EX[open].name); else S.T = null;
-  } else startTimer(HEAVY.includes(e) ? 120 : 75, `Отдых. Потом подход ${setsOf(e, S.W.d).length + 1} из ${EX[e].n}`);
+  if (done(e) && !was) {
+    const nx = nextEx();
+    if (nx) { open = nx; startTimer(120, "Дальше новое упражнение"); } else S.T = null;
+  } else startTimer(HEAVY.includes(e) ? 120 : 75, "Отдых");
   save(); render(); scrollTo(0, 0);
 }
-function undo(e) {
-  const rows = S.log[e] || [], i = rows.map(r => r.d).lastIndexOf(S.W.d);
-  if (i >= 0) { rows.splice(i, 1); toast("Последний подход удалён"); }
-  S.skips = S.skips.filter(s => !(s.d === S.W.d && s.e === e));
-  S.T = null; form = null; touch(S.W.d); save(); render();
+function rowsAt(e, i) { let k = -1; return (S.log[e] || []).findIndex(r => r.d === S.W.d && ++k === i); }
+function editSet(e, i, w, r) {
+  if (!okSet(e, w, r)) { toast("Проверь вес и повторы"); return; }
+  S.log[e][rowsAt(e, i)] = { d: S.W.d, w, r }; touch(S.W.d); form = null; save(); render(); toast("Подход исправлен");
+}
+function dropSet(e, i) {
+  const at = rowsAt(e, i); if (at < 0) return;
+  S.log[e].splice(at, 1); S.T = null; form = null; touch(S.W.d); save(); render(); toast("Подход удалён");
 }
 function finish() {
-  const { n, d } = S.W, any = exs(n).some(e => setsOf(e, d).length);
-  if (any) {
+  const { n, d, t0 } = S.W, list = exs(n).filter(e => setsOf(e, d).length);
+  if (list.length) {
     if (!S.sessions.some(s => s.d === d && s.day === n)) S.sessions.push({ d, day: n });
     if (n !== LIGHT.n) S.next_day = n % DAYS.length + 1;
     touch(d);
-  }
-  S.W = S.T = open = form = null; save(); render(); scrollTo(0, 0);
+    result = { n, d, sets: list.reduce((a, e) => a + setsOf(e, d).length, 0), min: t0 && d === iso() ? Math.round((Date.now() - t0) / 6e4) : 0,
+      up: list.filter(e => { const p = last(e, d), b = best(setsOf(e, d)); return p && (b.w > p.w || (b.w === p.w && b.r > p.r)); }) };
+  } else toast("Подходов не было, тренировка не записана");
+  S.W = S.T = open = form = page = pick = null; mini = false; tab = "today"; save(); render(); scrollTo(0, 0);
 }
 
 // ---------- таймер: считает по часам, поэтому не сбивается, если телефон уснул ----------
 let audio, lock;
 function startTimer(sec, label, kind = "rest", e = null) { S.T = { end: Date.now() + sec * 1000, sec, label, kind, e }; save(); drawTimer(); }
+const clock = s => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 function drawTimer() {
-  const box = $("#timer"), T = S.T;
-  if (!T) { box.hidden = true; return; }
-  const left = Math.ceil((T.end - Date.now()) / 1000);
-  if (left <= 0 && T.kind === "work") { const late = Date.now() - T.end; S.T = null; if (S.W) { late < 5000 && beep(); addSet(T.e, 0, T.sec); } return; }
-  if (left <= 0 && !T.rung) { T.rung = 1; save(); if (left > -5) beep(); }
-  if (left < -600) { S.T = null; save(); box.hidden = true; return; }
-  const html = left > 0
-    ? `<strong>${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}</strong><span>${esc(T.label)}</span>${T.kind === "rest" ? '<button data-a="plus">+30</button>' : ""}<button data-a="stop">Стоп</button><i style="width:${Math.min(100, 100 * left / T.sec)}%"></i>`
-    : `<strong>Пора!</strong><span>${esc(T.label)}</span><button data-a="stop">Ок</button>`;
-  box.hidden = false; box.classList.toggle("end", left <= 0);
-  if (box.dataset.h !== html) { box.innerHTML = html; box.dataset.h = html; }
+  const T = S.T, box = $("#timer");
+  if (T) {
+    const left = Math.ceil((T.end - Date.now()) / 1000);
+    if (left <= 0 && T.kind === "work") { const late = Date.now() - T.end; S.T = null; save(); if (late < 5000) beep(); if (S.W) addSet(T.e, 0, T.sec); return; }
+    if (left <= 0 && !T.rung) { T.rung = 1; save(); if (left > -5) beep(); }
+    if (left < -600) { S.T = null; save(); render(); return; }
+    if (box) {
+      const up = left <= 0;
+      $("#t").textContent = up ? "Пора" : clock(left); $("#tl").textContent = up ? "Начинай подход" : T.label;
+      $("#tb").style.transform = `scaleX(${up ? 1 : Math.min(1, left / T.sec)})`; box.classList.toggle("up", up);
+      const p = $("#tplus"); if (p) p.hidden = up; $("#tstop").textContent = T.kind === "work" ? "Отмена" : up ? "Ок" : "Готов";
+    }
+  }
 }
 function beep() {
   if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
@@ -155,18 +165,18 @@ function cleanCoach(c) {
   }
   return out;
 }
-function load(text) {
+function load(text, sure) {
   const m = /GYMW\s*(\{[\s\S]*\})/.exec(text);
   let j; try { j = JSON.parse(m ? m[1] : text); } catch (e) { toast("Не похоже на данные для приложения"); return; }
   if (m) { const c = cleanCoach(j); S.coach = { ...S.coach, ...c }; save(); render(); toast("Новые веса загружены: " + Object.keys(c).length); return; }
   if (!j || !j.gymStart) { toast("Это не файл приложения"); return; }
-  if (Object.keys(S.log).length && !confirm("В приложении уже есть записи. Заменить их данными из файла?")) return;
+  if (Object.keys(S.log).length && !sure) { ask("Заменить записи?", "В приложении уже есть тренировки. Их заменят данные из файла.", "Заменить", () => load(text, true)); return; }
   const log = {}; for (const e in j.log || {}) if (EX[e]) log[e] = arr(j.log[e]).filter(goodSet).map(({ d, w, r }) => ({ d, w, r }));
   const day = n => !!dayBy(n);
   S = { ...EMPTY, dirty: {}, log, start: isDate(j.start) ? j.start : iso(), next_day: DAYS.some(d => d.n === j.next_day) ? j.next_day : 1, coach: cleanCoach(j.coach),
     sessions: arr(j.sessions).filter(s => isDate(s.d) && day(s.day)), weights: arr(j.weights).filter(w => isDate(w.d) && w.v > 30 && w.v < 250),
     skips: arr(j.skips).filter(s => isDate(s.d) && EX[s.e]), notes: arr(j.notes).filter(n => isDate(n.d)).map(n => ({ d: n.d, e: EX[n.e] ? n.e : null, t: String(n.t).slice(0, 500) })) };
-  save(); tab = "today"; render(); toast("Готово, твои тренировки на месте");
+  save(); tab = "today"; page = result = pick = open = form = null; render(); scrollTo(0, 0); toast("Готово, твои тренировки на месте");
 }
 async function backup() {
   const { W, T, dirty, ...d } = S, f = new File([JSON.stringify({ gymStart: 1, ...d })], `30mass-${iso()}.json`, { type: "application/json" });
@@ -177,89 +187,143 @@ async function backup() {
 }
 
 // ---------- экраны ----------
-let tt; function toast(t) { const b = $("#toast"); b.textContent = t; b.classList.add("on"); clearTimeout(tt); tt = setTimeout(() => b.classList.remove("on"), 3200); }
-const vid = e => `<video src="media/${e}.mp4" autoplay loop muted playsinline aria-label="${esc(EX[e].name)}"></video>`;
+const I = { today: "M4 9v6M7 6v12M17 6v12M20 9v6M7 12h10", progress: "M4 19V11M10 19V5M16 19v-6M21 19H3", kegel: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6", more: "M12 15V3M8 7l4-4 4 4M5 12v7h14v-7",
+  back: "M15 5l-7 7 7 7", list: "M4 6h16M4 12h16M4 18h16", dots: "M5 12h.01M12 12h.01M19 12h.01", ok: "M5 12.5l4.5 4.5L19 7.5", go: "M9 5l7 7-7 7" };
+const ic = (k, w = 24) => `<svg width="${w}" height="${w}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${k === "dots" ? 3.4 : 2.1}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${I[k]}"/></svg>`;
+let tt; function toast(t) { const b = $("#toast"); if (b.showPopover) { try { b.hidePopover(); } catch (e) { /* не был открыт */ } b.showPopover(); } b.textContent = t; b.classList.add("on"); clearTimeout(tt); tt = setTimeout(() => b.classList.remove("on"), 2600); }
+const vid = (e, c = "") => `<video class="${c}" src="media/${e}.mp4" autoplay loop muted playsinline aria-label="Как делать: ${esc(EX[e].name)}"></video>`;
+const thumb = e => `<img class="th" src="media/${e}.jpg" alt="" width="64" height="48">`;
 const cues = e => `<ul class="cues">${EX[e].cues.map(c => `<li>${esc(c)}</li>`).join("")}</ul>`;
-const word = n => n === 1 ? "подход" : n < 5 ? "подхода" : "подходов";
+const plural = (n, a, b, c) => n % 10 === 1 && n % 100 !== 11 ? a : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 > 20) ? b : c;
+const nSets = n => `${n} ${plural(n, "подход", "подхода", "подходов")}`;
 const repsWord = x => x.timed ? x.reps.replace(/\s*с(?=\s|$)/, " секунд") : /отказа/.test(x.reps) ? x.reps : x.reps.replace(/^(\d+(?:–\d+)?)/, "$1 повторов");
+const planWord = x => `${nSets(x.n)} ${/отказа/.test(x.reps) ? "" : "по "}${repsWord(x)}`;
+const wWord = (e, w) => w ? (EX[e].db ? "2 × " : "") + kg(w) + " кг" : "свой вес";
+const parts = d => { const [a, b] = d.title.split(": "); return [a, b ? b[0].toUpperCase() + b.slice(1) : ""]; };
+const name = d => d === LIGHT ? "Лёгкий день" : `День ${d.n}. ${parts(d)[0]}`;
+const big = d => d === LIGHT ? "Лёгкий" : parts(d)[0].split(" ")[0];
+const tech = e => `${cues(e)}${EX[e].feel ? `<p><b class="ok">Должно работать</b><br>${esc(EX[e].feel)}</p>` : ""}${EX[e].mist ? `<p><b class="bad">Частая ошибка</b><br>${esc(EX[e].mist)}</p>` : ""}`;
 
-function vToday() {
-  if (S.W) return open ? vEx(open) : vDone();
-  const d = dayBy(S.next_day), dirty = Object.keys(S.dirty).length;
-  return `<h1>День ${d.n}. ${esc(d.title)}</h1><p class="dim">${S.sessions.length ? "Тренировок: " + S.sessions.length + ". " : ""}Неделя ${week()}</p>
-  <button class="go wide" data-a="start" data-v="${d.n}">Начать тренировку</button>
-  ${dirty ? `<div class="card"><p>Отчёт ещё не отправлен: ${Object.keys(S.dirty).sort().map(nice).join(", ")}</p><button class="wide" style="background:#343847" data-a="send">Отправить отчёт Claude</button><p class="dim small">Выбери Telegram и чат с ботом. Нужен интернет.</p></div>` : ""}
-  ${!Object.keys(S.log).length ? `<div class="card"><p><b>Первый запуск</b></p><p class="dim">Бот прислал тебе файл gym-start.json. Сохрани его в «Файлы» и загрузи сюда: появятся твои тренировки и веса.</p><button class="wide" style="background:#343847" data-a="file">Загрузить файл</button></div>` : ""}
-  <h2>Что сегодня</h2><ul class="list">${exs(d.n).map(e => { const t = target(e, iso()), x = EX[e]; return `<li><button data-a="look" data-v="${e}"><b>${esc(x.name)}</b><span class="dim small">${x.timed ? t.r + " с" : t.w ? kg(t.w) + " кг" : "свой вес"}, ${x.n} ${word(x.n)}</span></button></li>`; }).join("")}</ul>
-  <h2>Другой день</h2><ul class="list">${[...DAYS, LIGHT].filter(z => z.n !== d.n).map(z => `<li><button data-a="start" data-v="${z.n}"><b>${z === LIGHT ? "" : z.n + ". "}${esc(z.title)}</b></button></li>`).join("")}</ul>`;
+function weekStrip() {
+  const t = new Date(), mon = new Date(t); mon.setDate(t.getDate() - (t.getDay() + 6) % 7);
+  return `<ol class="week" aria-label="Тренировки на этой неделе">${["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"].map((n, i) => {
+    const d = new Date(mon); d.setDate(mon.getDate() + i); const k = iso(d), y = S.sessions.some(s => s.d === k);
+    return `<li class="${y ? "y" : ""}${k === iso() ? " t" : ""}"><span>${n}</span><i>${y ? ic("ok", 18) : d.getDate()}</i>${y ? '<em class="sr">тренировка была</em>' : ""}</li>`; }).join("")}</ol>`;
 }
-function vEx(e) {
-  const x = EX[e], d = S.W.d, sets = setsOf(e, d), k = sets.length, t = target(e, d), n = coach(e, d), lr = last(e, d), fin = done(e);
-  if (!form || form.e !== e) form = { e, w: t.w, r: t.r };
-  const cells = Array.from({ length: Math.max(x.n, k) }, (_, i) => `<span class="${i < k ? "done" : i === k && !fin ? "now" : ""}">${i < k ? show(e, sets[i]) : i + 1}</span>`).join("");
-  const w = x.timed ? "" : `<div><label for="w">${x.db ? "Одна гантель, кг" : x.own ? "Доп. вес, кг" : "Вес, кг"}</label><div class="step"><button data-a="w" data-v="-2.5" aria-label="Меньше вес">−</button><input id="w" inputmode="decimal" value="${kg(form.w)}"><button data-a="w" data-v="2.5" aria-label="Больше вес">+</button></div></div>`;
-  return `<p class="dim">${esc(dayBy(S.W.n).title)}, ${exs(S.W.n).indexOf(e) + 1} из ${exs(S.W.n).length}</p><h1>${esc(x.name)}</h1>
-  <p>${x.n} ${word(x.n)} ${/отказа/.test(x.reps) ? "" : "по "}${esc(repsWord(x))}${lr ? `<br><span class="dim">Прошлый раз: ${show(e, lr)}</span>` : ""}</p>
-  <div class="sets">${cells}</div>
-  <div class="pick"${x.timed ? ' style="grid-template-columns:1fr"' : ""}>${w}<div><label for="r">${x.timed ? "Секунды" : "Повторы"}</label><div class="step"><button data-a="r" data-v="${x.timed ? -5 : -1}" aria-label="Меньше">−</button><input id="r" inputmode="numeric" value="${form.r}"><button data-a="r" data-v="${x.timed ? 5 : 1}" aria-label="Больше">+</button></div></div></div>
-  ${x.timed ? `<button class="go" data-a="work">Старт</button><button class="wide" data-a="set">Уже сделал, записать</button>` : `<button class="go" data-a="set">Подход сделан</button>`}
-  ${n && n.note ? `<div class="card">${esc(n.note)}</div>` : ""}${vid(e)}
-  <div class="card">${cues(e)}${x.feel ? `<p><span class="ok">Должно работать:</span> ${esc(x.feel)}</p>` : ""}${x.mist ? `<p><span class="bad">Ошибка:</span> ${esc(x.mist)}</p>` : ""}</div>
-  <div class="row"><button data-a="undo">Отменить подход</button><button data-a="skip">Пропустить</button></div>
-  <h2>Упражнения</h2><p class="dim small">Тренажёр занят? Нажми на другое, это вернётся позже.</p>${exList()}
-  <button class="wide" data-a="warm">Разминка и заминка</button>
-  <h2>Заметка</h2><textarea id="note" rows="2" maxlength="500" placeholder="Болит, тяжело, неудобно…"></textarea><button class="wide" data-a="note">Сохранить заметку</button>
-  <button class="wide" data-a="finish">Закончить тренировку</button>`;
+function vHome() {
+  if (result) return vResult();
+  const empty = !Object.keys(S.log).length && !S.W, d = dayBy(S.W ? S.W.n : pick || S.next_day), list = exs(d.n), sets = list.reduce((a, e) => a + EX[e].n, 0), dirty = Object.keys(S.dirty).sort();
+  const date = new Date().toLocaleDateString("ru-RU", { weekday: "long", day: "numeric", month: "long" });
+  return `<header class="hero"><p class="tag">${esc(date[0].toUpperCase() + date.slice(1))}</p><h1 aria-label="${esc(name(d))}"><span class="giant" style="--n:${big(d).length}">${esc(big(d))}</span></h1><p class="dim">${d === LIGHT ? "" : `День ${d.n}. `}${esc(parts(d)[1])}</p></header>
+  ${weekStrip()}
+  ${S.W ? `<button class="go" data-a="resume">Продолжить тренировку</button><button class="plain" data-a="finish">Закончить${S.W.d !== iso() ? " тренировку от " + nice(S.W.d) : ""}</button>`
+    : `<button class="go" data-a="start" data-v="${d.n}">Начать тренировку</button><p class="dim mid">${list.length} ${plural(list.length, "упражнение", "упражнения", "упражнений")}, ${nSets(sets)}, около ${sets * 3} минут</p>`}
+  ${empty ? `<section class="note"><b>Перенеси свои тренировки</b><p>Бот прислал файл gym-start.json. Сохрани его в «Файлы» и загрузи сюда.</p><button data-a="file">Загрузить файл</button></section>` : ""}
+  ${dirty.length && !S.W ? `<section class="note"><b>Отчёт не отправлен</b><p>${dirty.map(nice).join(", ")}. Нужен интернет.</p><button data-a="send">Отправить Claude</button></section>` : ""}
+  ${S.W ? "" : `<div class="seg" role="group" aria-label="Выбор дня">${[...DAYS, LIGHT].map(z => `<button data-a="pick" data-v="${z.n}" aria-pressed="${z === d}">${z === LIGHT ? "Лёгкий" : esc(parts(z)[0].split(" ")[0])}</button>`).join("")}</div>`}
+  <ul class="list">${list.map(e => { const t = target(e, S.W ? S.W.d : iso()), x = EX[e]; return `<li><button data-a="look" data-v="${e}">${thumb(e)}<span><b>${esc(x.name)}</b><small>${x.timed ? t.r + " секунд" : wWord(e, t.w)}, ${nSets(x.n)}</small></span>${ic("go", 18)}</button></li>`; }).join("")}</ul>`;
 }
-const exList = () => `<ul class="list">${exs(S.W.n).map(e => `<li class="${e === open ? "cur" : ""}"><button data-a="open" data-v="${e}"><b>${esc(EX[e].name)}</b><span class="${done(e) ? "ok" : "dim"}">${skipped(e, S.W.d) ? "пропуск" : setsOf(e, S.W.d).length + "/" + EX[e].n}</span></button></li>`).join("")}</ul>`;
-const vDone = () => `<h1>Все упражнения сделаны</h1><p class="dim">Проверь и закрой тренировку.</p><button class="go wide" data-a="finish">Закончить тренировку</button><h2>Сегодня</h2>${exList()}<button class="wide" data-a="warm">Заминка</button>`;
-const vWarm = () => `<button data-a="back">Назад</button><h2>Разминка</h2><p style="white-space:pre-line">${esc(WARMTEXT)}</p>${WARM.map(small).join("")}<h2>Заминка</h2>${COOL.map(small).join("")}`;
-const small = e => `<div class="card"><b>${esc(EX[e].name)}</b><p class="dim">${esc(EX[e].reps)}</p>${vid(e)}${cues(e)}</div>`;
-function vLook(e) { const x = EX[e]; return `<button data-a="back">Назад</button><h1 style="margin-top:16px">${esc(x.name)}</h1>${vid(e)}<div class="card">${cues(e)}<p><span class="ok">Должно работать:</span> ${esc(x.feel)}</p><p><span class="bad">Ошибка:</span> ${esc(x.mist)}</p></div>`; }
+function vResult() {
+  const R = result;
+  return `<header class="hero"><p class="tag">${esc(name(dayBy(R.n)))}</p><h1>Тренировка записана</h1></header>
+  <div class="nums"><p><b>${R.sets}</b>${plural(R.sets, "подход", "подхода", "подходов")}</p>${R.min ? `<p><b>${R.min}</b>${plural(R.min, "минута", "минуты", "минут")}</p>` : ""}<p><b>${R.up.length}</b>${plural(R.up.length, "улучшение", "улучшения", "улучшений")}</p></div>
+  <button class="go" data-a="send">Отправить отчёт Claude</button><p class="dim mid">Выбери Telegram и чат с ботом</p><button class="plain" data-a="home">На главную</button>
+  ${R.up.length ? `<h2>Стало лучше</h2><ul class="list">${R.up.map(e => `<li><button data-a="look" data-v="${e}">${thumb(e)}<span><b>${esc(EX[e].name)}</b><small>${show(e, last(e, R.d))} → <b class="ok">${show(e, best(setsOf(e, R.d)))}</b></small></span>${ic("go", 18)}</button></li>`).join("")}</ul>` : ""}
+  <p>Поешь с белком в ближайшие 1–2 часа и выпей креатин, если ещё не пил.</p>`;
+}
+function vWork() {
+  const e = open, x = EX[e], d = S.W.d, sets = setsOf(e, d), k = sets.length, n = coach(e, d), lr = last(e, d), fin = done(e), all = exs(S.W.n), over = !nextEx();
+  if (!form || form.e !== e) { const t = target(e, d); form = { e, w: t.w, r: t.r, edit: null }; }
+  const ed = form.edit, T = S.T, busy = T && T.kind === "work";
+  const chips = Array.from({ length: Math.max(x.n, k) }, (_, i) => i < k
+    ? `<button class="done" data-a="chip" data-v="${i}" aria-pressed="${ed === i}" aria-label="Подход ${i + 1}: ${show(e, sets[i])}. Исправить">${show(e, sets[i])}</button>`
+    : `<span class="${i === k && !fin ? "now" : ""}">${i + 1}</span>`).join("");
+  const step = (key, label, val, dn, up) => `<div class="step"><button data-a="${key}" data-v="${dn}" aria-label="${label}: меньше">−</button><button class="val" data-a="pad" data-v="${key}" aria-label="${label}: ${val}. Ввести число"><b id="${key}">${val}</b><small>${label}</small></button><button data-a="${key}" data-v="${up}" aria-label="${label}: больше">+</button></div>`;
+  return `<div class="film${T ? " busy" : ""}">${vid(e)}<header class="bar"><button data-a="mini" aria-label="Свернуть тренировку">${ic("back")}</button><div class="segs" role="img" aria-label="Упражнение ${all.indexOf(e) + 1} из ${all.length}">${all.map(z => `<i class="${done(z) ? "y" : ""}${z === e ? " c" : ""}"></i>`).join("")}</div><button data-a="list" aria-label="Все упражнения">${ic("list")}</button><button data-a="menu" aria-label="Ещё">${ic("dots")}</button></header>
+  ${T ? `<div id="timer"><span id="tl"></span><strong id="t"></strong><p>${T.kind === "rest" ? '<button id="tplus" data-a="plus">+30 с</button>' : ""}<button id="tstop" data-a="stop"></button></p><i id="tb"></i></div>` : '<button class="mus" data-a="film">Мышцы</button>'}</div>
+  <h1 class="ex">${esc(x.name)}</h1><p>${esc(planWord(x))}${lr ? `<br><span class="dim">Прошлый раз: ${show(e, lr)}</span>` : ""}</p>
+  <div class="chips">${chips}</div>
+  ${n && n.note ? `<p class="tip">${esc(n.note)}</p>` : ""}
+  <section class="tech"><h2>Техника</h2>${tech(e)}</section>
+  <div class="dock"><div class="in">
+  ${busy ? `<button class="go" data-a="early">Записать сейчас</button>`
+    : over && ed == null && !form.more ? `<button class="go" data-a="finish">Закончить тренировку</button><button class="plain" data-a="again">Сделать ещё подход</button>`
+    : `<div class="steps">${x.timed ? "" : step("w", x.db ? "кг каждая" : x.own ? "доп. кг" : "кг", kg(form.w), -2.5, 2.5)}${step("r", x.timed ? "секунд" : "повторов", form.r, x.timed ? -5 : -1, x.timed ? 5 : 1)}</div>
+    ${ed != null ? `<div class="two"><button class="danger" data-a="drop">Удалить</button><button class="go" data-a="saveset">Сохранить</button></div>`
+      : x.timed ? `<div class="two"><button data-a="set">Уже сделал</button><button class="go" data-a="work">Старт</button></div>` : `<button class="go" data-a="set">Подход сделан</button>`}`}
+  </div></div>`;
+}
+const vLook = e => {
+  const days = [...new Set((S.log[e] || []).map(r => r.d))].sort().reverse().slice(0, 10);
+  return `<header class="bar"><button data-a="back" aria-label="Назад">${ic("back")}</button></header>${vid(e, "full")}<h1 class="ex">${esc(EX[e].name)}</h1><p>${esc(EX[e].stretch ? EX[e].reps : planWord(EX[e]))}</p><section class="tech"><h2>Техника</h2>${tech(e)}</section>
+  <p><a href="https://www.youtube.com/results?search_query=${encodeURIComponent(EX[e].en + " proper form")}" target="_blank" rel="noopener">Посмотреть на YouTube</a> <span class="dim">нужен интернет</span></p>
+  ${days.length ? `<h2>История</h2><dl class="hist">${days.map(d => `<dt>${nice(d)}</dt><dd>${setsOf(e, d).map(s => show(e, s)).join(", ")}</dd>`).join("")}</dl>` : ""}`;
+};
+const vWarm = () => `<header class="bar"><button data-a="back" aria-label="Назад">${ic("back")}</button></header><h1>Разминка</h1><p class="pre">${esc(WARMTEXT.split("\n").slice(1).join("\n"))}</p>${WARM.map(mv).join("")}<h1 class="gap">Заминка</h1>${COOL.map(mv).join("")}`;
+const mv = e => `<section class="mv">${vid(e)}<h2>${esc(EX[e].name)}</h2><p class="dim">${esc(EX[e].stretch ? EX[e].reps : planWord(EX[e]))}</p>${cues(e)}</section>`;
 function vProgress() {
-  const ws = S.weights, rows = Object.keys(S.log).filter(e => EX[e] && S.log[e].length).map(e => {
-    const f = S.log[e].reduce((m, r) => r.d < m ? r.d : m, "9"), a = best(setsOf(e, f)), b = last(e, "9");
-    return `<li><button data-a="look" data-v="${e}"><b>${esc(EX[e].name)}</b><span>${show(e, a)} → <span class="${b.w > a.w || (b.w === a.w && b.r > a.r) ? "ok" : ""}">${show(e, b)}</span></span></button></li>`; }).join("");
-  return `<h1>Прогресс</h1><div class="card"><p>Вес тела: <b>${ws.length ? kg(ws[ws.length - 1].v) + " кг" : "ещё не записан"}</b>${ws.length > 1 ? `<br><span class="dim">Старт ${kg(ws[0].v)} кг, цель 75–76 кг</span>` : ""}</p>
-  <div class="row"><input class="in" id="bw" inputmode="decimal" placeholder="Например 72,8" aria-label="Вес тела, кг"><button style="background:#343847;flex:none" data-a="bw">Записать</button></div></div>
-  <h2>Упражнения</h2>${rows ? `<p class="dim small">Первый и последний лучший подход</p><ul class="list">${rows}</ul>` : '<p class="dim">Появится после первой тренировки.</p>'}
-  <h2>Тренировки</h2>${S.sessions.length ? S.sessions.slice(-12).reverse().map(s => `<p>${nice(s.d)}  <span class="dim">${esc(dayBy(s.day).title)}</span></p>`).join("") : '<p class="dim">Пока нет.</p>'}`;
+  const ws = S.weights, w1 = ws[ws.length - 1], keys = Object.keys(S.log).filter(e => EX[e] && S.log[e].length);
+  return `<header class="top"><h1>Прогресс</h1></header>
+  <section class="body"><p><b>${w1 ? kg(w1.v) : "?"}</b> кг${ws.length > 1 ? ` <span class="${w1.v >= ws[0].v ? "ok" : "dim"}">${w1.v >= ws[0].v ? "+" : "−"}${kg(Math.abs(w1.v - ws[0].v))} со старта</span>` : ""}</p>${line(ws)}<button data-a="pad" data-v="bw">Записать вес</button></section>
+  <p class="dim">Цель 75–76 кг. В день 2900 ккал, 150 г белка, 2,5–3 л воды, 5 г креатина. Вес за неделю не вырос: добавь 250 ккал.</p>
+  <h2>Упражнения</h2>${keys.length ? `<ul class="list">${keys.map(e => {
+    const f = S.log[e].reduce((m, r) => r.d < m ? r.d : m, "9"), a = best(S.log[e].filter(r => r.d === f)), b = last(e, "9"), up = b.w > a.w || (b.w === a.w && b.r > a.r);
+    return `<li><button data-a="look" data-v="${e}">${thumb(e)}<span><b>${esc(EX[e].name)}</b><small>${show(e, a)} → <b class="${up ? "ok" : ""}">${show(e, b)}</b></small></span>${ic("go", 18)}</button></li>`; }).join("")}</ul>` : '<p class="dim">Появятся после первой тренировки.</p>'}
+  <h2>Тренировки: ${S.sessions.length}</h2>${S.sessions.length ? `<dl class="hist">${S.sessions.slice(-15).reverse().map(s => `<dt>${nice(s.d)}</dt><dd>${esc(name(dayBy(s.day)))}</dd>`).join("")}</dl>` : ""}`;
 }
-function vKegel() {
-  const h = week() === 1 ? 5 : week() === 2 ? 8 : 10;
-  return `<h1>Кегель</h1><p>10 повторов: сжать на ${h} секунд, расслабить на ${h} секунд.</p><button class="go wide" data-a="kegel">${kg_ ? "Стоп" : "Начать"}</button>
-  <p id="kg" style="font-size:29px;font-weight:800;text-align:center;min-height:44px;margin-top:14px"></p>
-  <img class="pic" style="aspect-ratio:auto" src="media/kegel_zone.png" alt="Где напрягать: промежность">
-  <div class="card"><ul class="cues"><li>Подтяни промежность вверх и внутрь</li><li>Ягодицы, пресс и бёдра расслаблены</li><li>Дыхание не задерживай</li></ul></div>
-  <h2>Питание на день</h2><p>2900 ккал, 150 г белка, 2,5–3 л воды, креатин 5 г.</p><p class="dim">Вес за неделю не растёт: добавь 250 ккал, это стакан молока и горсть орехов.</p>`;
+function line(ws) {
+  if (ws.length < 2) return "";
+  const v = ws.slice(-30).map(w => w.v), a = Math.min(...v), h = Math.max(...v) - a || 1, X = i => 6 + 308 * i / (v.length - 1), Y = q => 58 - 48 * (q - a) / h;
+  return `<svg class="line" viewBox="0 0 320 66" role="img" aria-label="Вес тела от ${kg(v[0])} до ${kg(v[v.length - 1])} кг"><polyline points="${v.map((q, i) => X(i) + "," + Y(q)).join(" ")}"/><circle cx="${X(v.length - 1)}" cy="${Y(v[v.length - 1])}" r="5"/></svg>`;
 }
-const vMore = () => `<h1>Данные</h1><h2>Отчёт для Claude</h2><p class="dim">Выбери Telegram и чат с ботом. Вечером придёт разбор и новые веса.</p>
-  <button class="go wide" data-a="send">Отправить отчёт</button><button class="wide" data-a="sendall">Отправить ещё раз за 7 дней</button>
-  <h2>Веса от Claude</h2><p class="dim">Скопируй сообщение бота, которое начинается с GYMW, и вставь.</p><textarea id="paste" rows="2" aria-label="Сообщение с весами"></textarea><button class="wide" data-a="paste">Загрузить веса</button>
-  <h2>Копия</h2><p class="dim">Записи лежат только в этом телефоне. Удалишь приложение, они пропадут, поэтому раз в неделю сохраняй копию.</p>
-  <div class="row"><button data-a="backup">Сохранить копию</button><button data-a="file">Загрузить файл</button></div>
-  <p class="dim small" id="off" style="margin-top:22px"></p>`;
+const holdS = () => week() === 1 ? 5 : week() === 2 ? 8 : 10;
+const vKegel = () => `<header class="top"><h1>Кегель</h1><p class="dim">10 повторов: ${holdS()} секунд сжать, ${holdS()} расслабить</p></header>
+  <div class="ring ${K ? "" : "off"}" id="ring"><div><b id="kn">${K ? "" : "10"}</b><span id="ks">${K ? "" : "повторов"}</span></div></div><p class="dim mid" id="kc">${K ? "" : "Можно сидя, незаметно для других"}</p>
+  <button class="${K ? "" : "go"} full" data-a="kegel">${K ? "Остановить" : "Начать"}</button>
+  <section class="tech"><h2>Как делать</h2><ul class="cues"><li>Подтяни промежность вверх и внутрь</li><li>Ягодицы, пресс и бёдра расслаблены</li><li>Дыхание не задерживай</li></ul></section><img class="zone" src="media/kegel_zone.png" alt="Где напрягать: промежность, между мошонкой и задним проходом">`;
+const vMore = () => { const dirty = Object.keys(S.dirty).sort(); return `<header class="top"><h1>Данные</h1></header>
+  <h2>Отчёт для Claude</h2><p class="dim">${dirty.length ? "Не отправлено: " + dirty.map(nice).join(", ") : "Всё отправлено"}</p>
+  <button class="${dirty.length ? "go" : ""} full" data-a="send">Отправить отчёт</button><button class="plain" data-a="sendall">Отправить ещё раз за 7 дней</button>
+  <h2>Веса от Claude</h2><p class="dim">Скопируй в чате с ботом сообщение, которое начинается с GYMW.</p><button class="full" data-a="clip">Вставить скопированное</button>
+  <h2>Копия записей</h2><p class="dim">Записи лежат только в этом телефоне. Раз в неделю сохраняй копию.</p><div class="two"><button data-a="backup">Сохранить</button><button data-a="file">Загрузить</button></div>
+  <p class="dim gap" id="off"></p>`; };
+const vInstall = () => `<header class="top"><img src="icon-180.png" width="84" height="84" alt="" class="logo"><h1>Поставь 30&nbsp;MASS на&nbsp;экран</h1><p class="dim">Это нужно один раз. Потом интернет не понадобится.</p></header>
+  <ol class="how"><li>Открой эту страницу в Safari</li><li>Нажми «Поделиться» ${ic("more")}</li><li>Выбери «На экран „Домой“»</li><li>Нажми «Добавить» и открой 30 MASS с экрана</li></ol><button class="full" data-a="link">Скопировать ссылку для Safari</button>`;
 
-let kg_ = null;
-function kegel() {
-  if (kg_) { clearInterval(kg_); kg_ = null; render(); return; }
-  const h = week() === 1 ? 5 : week() === 2 ? 8 : 10, t0 = Date.now(); let was = "";
-  kg_ = setInterval(() => {
-    const s = Math.floor((Date.now() - t0) / 1000), i = Math.floor(s / (2 * h)), hold = s % (2 * h) < h, el = $("#kg");
-    if (i >= 10) { clearInterval(kg_); kg_ = null; beep(); render(); toast("Готово, 10 повторов"); return; }
-    if (el) { el.textContent = `${hold ? "Сожми" : "Расслабь"}  ${h - s % h}`; el.className = hold ? "hot" : "ok"; el.setAttribute("aria-label", `Повтор ${i + 1} из 10`); }
-    if (was !== hold + "" && navigator.vibrate) navigator.vibrate(80); was = hold + "";
-  }, 200); render(); wake();
+// ---------- нижние окна ----------
+let onYes = null, pad = null;
+function sheet(html, top) { const d = $("#sheet"); d.className = top ? "high" : ""; d.innerHTML = `<div tabindex="-1" autofocus>${html}</div>`; if (!d.open) d.showModal(); }
+const closeSheet = () => { const d = $("#sheet"); if (d.open) d.close(); };
+function ask(h, p, yes, fn) { onYes = fn; sheet(`<h2>${esc(h)}</h2><p>${esc(p)}</p><div class="two"><button data-a="close">Отмена</button><button class="go" data-a="yes">${esc(yes)}</button></div>`); }
+function openPad(k) {
+  const label = k === "bw" ? "Вес тела, кг" : k === "w" ? "Вес, кг" : EX[open].timed ? "Секунды" : "Повторы"; pad = { k, s: "" };
+  sheet(`<p class="dim mid">${label}</p><output id="padv">${k === "bw" ? "0" : k === "w" ? kg(form.w) : form.r}</output><div class="pad">${[1, 2, 3, 4, 5, 6, 7, 8, 9, k === "r" ? "" : ",", 0, "del"].map(c => c === "" ? "<span></span>" : `<button data-a="key" data-v="${c}"${c === "del" ? ' aria-label="Стереть"' : ""}>${c === "del" ? "⌫" : c}</button>`).join("")}</div><div class="two"><button data-a="close">Отмена</button><button class="go" data-a="padok">Готово</button></div>`);
 }
-let page = null;
+const list = () => sheet(`<h2>Упражнения</h2><p class="dim">Тренажёр занят? Выбери другое, это вернётся позже.</p><ul class="list">${exs(S.W.n).map(e => `<li class="${e === open ? "cur" : ""}"><button data-a="open" data-v="${e}">${thumb(e)}<span><b>${esc(EX[e].name)}</b><small class="${done(e) ? "ok" : ""}">${skipped(e, S.W.d) ? "Пропущено" : setsOf(e, S.W.d).length + " из " + EX[e].n}</small></span></button></li>`).join("")}</ul><button class="full" data-a="close">Закрыть</button>`);
+const menu = () => { const has = setsOf(open, S.W.d).length, sk = skipped(open, S.W.d); return sheet(`<h2>${esc(EX[open].name)}</h2><div class="menu">${has ? '<button data-a="undo">Отменить последний подход</button>' : ""}${sk ? '<button data-a="unskip">Вернуть упражнение</button>' : done(open) ? "" : '<button data-a="skip">Пропустить упражнение</button>'}<button data-a="note">Добавить заметку</button><button data-a="warm">Разминка и заминка</button><button class="bad" data-a="finish">Закончить тренировку</button></div><button class="full" data-a="close">Закрыть</button>`); };
+
+let K = null;
+function kegel() {
+  if (K) { clearInterval(K); K = null; render(); return; }
+  const h = holdS(), t0 = Date.now(); let was = null;
+  const tick = () => {
+    const s = (Date.now() - t0) / 1000, i = Math.floor(s / (2 * h)), hold = s % (2 * h) < h;
+    if (i >= 10) { clearInterval(K); K = null; beep(); render(); toast("Готово, 10 повторов"); return; }
+    if (was !== hold) { was = hold; if (navigator.vibrate) navigator.vibrate(80); }
+    const r = $("#ring"); if (!r) return;
+    r.classList.toggle("hold", hold); r.style.setProperty("--h", h + "s"); $("#kn").textContent = Math.ceil(h - s % h) || h; $("#ks").textContent = hold ? "сожми" : "расслабь"; $("#kc").textContent = `Повтор ${i + 1} из 10`;
+  };
+  K = setInterval(tick, 200); render(); tick(); wake();
+}
+let seen = "";
 function render() {
-  const ios = /iPhone|iPad/.test(navigator.userAgent), app = navigator.standalone || matchMedia("(display-mode: standalone)").matches;
-  if (ios && !app) {   // у Safari и иконки разная память: записи начинаем только в приложении
-    $("#nav").hidden = true;
-    $("#app").innerHTML = `<h1>Поставь приложение на экран</h1><p>Открой эту страницу в Safari.</p><ul class="cues" style="list-style:decimal"><li>Нажми «Поделиться»: квадрат со стрелкой вверх</li><li>Выбери «На экран „Домой“»</li><li>Нажми «Добавить» и открой 30 MASS с экрана</li></ul><p class="dim">После первого запуска приложению не нужен интернет.</p>`; return;
-  }
-  $("#app").innerHTML = page === "warm" ? vWarm() : page ? vLook(page) : { today: vToday, progress: vProgress, kegel: vKegel, more: vMore }[tab]();
-  $("#nav").innerHTML = [["today", "Тренировка"], ["progress", "Прогресс"], ["kegel", "Кегель"], ["more", "Данные"]].map(([k, t]) => `<button data-a="tab" data-v="${k}"${k === tab ? ' aria-current="page"' : ""}>${t}</button>`).join("");
+  const ios = /iPhone|iPad/.test(navigator.userAgent), app = navigator.standalone || matchMedia("(display-mode: standalone)").matches, inst = ios && !app;   // у Safari и иконки разная память
+  if (S.W && !open) open = nextEx() || exs(S.W.n)[0];
+  const work = !inst && !page && S.W && !mini, m = $("#app");
+  m.className = work ? "work" : ""; $("#nav").hidden = inst || work || !!page;
+  m.innerHTML = inst ? vInstall() : page === "warm" ? vWarm() : page ? vLook(page) : work ? vWork() : { today: vHome, progress: vProgress, kegel: vKegel, more: vMore }[tab]();
+  $("#nav").innerHTML = [["today", "Тренировка"], ["progress", "Прогресс"], ["kegel", "Кегель"], ["more", "Данные"]].map(([k, t]) => `<button data-a="tab" data-v="${k}"${k === tab ? ' aria-current="page"' : ""}>${ic(k)}<span>${t}</span></button>`).join("");
+  const now = [tab, page, !!work, !!result].join(); m.classList.toggle("in", now !== seen); seen = now;   // мягкое появление только при смене экрана
   document.querySelectorAll("video").forEach(v => { v.muted = true; v.play().catch(() => {}); });
   drawTimer(); if (tab === "more") offline();
 }
@@ -268,30 +332,51 @@ async function offline() {
   const ok = navigator.serviceWorker && navigator.serviceWorker.controller && (await caches.keys()).some(k => k.startsWith("gym-"));
   el.textContent = ok ? "Приложение загружено и работает без интернета." : "Загружаю в телефон. Подержи приложение открытым с интернетом.";
 }
+const go = p => { page = p; closeSheet(); scrollTo(0, 0); render(); };
+const bump = (k, v) => { form[k] = Math.max(k === "w" ? 0 : 1, Math.min(k === "w" ? 400 : EX[open].timed ? 600 : 100, form[k] + v)); $("#" + k).textContent = k === "w" ? kg(form.w) : form.r; };
 const ACT = {
-  tab: v => { tab = v; page = null; scrollTo(0, 0); render(); }, start: v => startDay(+v), look: v => { page = v; scrollTo(0, 0); render(); },
-  back: () => { page = null; scrollTo(0, 0); render(); }, warm: () => { page = "warm"; scrollTo(0, 0); render(); },
-  open: v => { open = v; form = null; scrollTo(0, 0); render(); },
-  w: v => { form.w = Math.max(0, (num($("#w").value) || 0) + +v); $("#w").value = kg(form.w); }, r: v => { form.r = Math.max(1, (parseInt($("#r").value) || 0) + +v); $("#r").value = form.r; },
-  set: () => addSet(open, EX[open].timed ? 0 : num($("#w").value), parseInt($("#r").value)),
-  work: () => { const s = parseInt($("#r").value); if (s >= 1 && s <= 600) startTimer(s, EX[open].name, "work", open); },
-  undo: () => undo(open), skip: () => { if (!done(open)) S.skips.push({ d: S.W.d, e: open }); touch(S.W.d); S.T = null; open = nextEx(); form = null; save(); render(); scrollTo(0, 0); },
-  finish: () => { const left = exs(S.W.n).filter(e => !done(e)).length; if (!left || confirm(`Не сделано упражнений: ${left}. Закончить тренировку?`)) finish(); },
-  note: () => { const t = $("#note").value.trim(); if (!t) return; S.notes.push({ d: S.W.d, e: open, t }); touch(S.W.d); save(); $("#note").value = ""; toast("Заметка сохранена"); },
-  bw: () => { const v = num($("#bw").value); if (!(v > 30 && v < 250)) { toast("Напиши вес в килограммах"); return; } const d = iso(); S.weights = S.weights.filter(w => w.d !== d); S.weights.push({ d, v }); touch(d); save(); render(); toast("Вес записан"); },
-  plus: () => { S.T.end += 30000; S.T.sec += 30; save(); drawTimer(); }, stop: () => { S.T = null; save(); drawTimer(); },
-  send: () => sendReport(false), sendall: () => sendReport(true), backup, kegel, paste: () => load($("#paste").value),
+  tab: v => { tab = v; result = pick = null; go(null); }, look: go, back: () => go(null), warm: () => go("warm"), home: () => { result = null; go(null); },
+  pick: v => { pick = +v; render(); }, start: v => startDay(+v), resume: () => { mini = false; render(); scrollTo(0, 0); wake(); }, mini: () => { mini = true; tab = "today"; render(); scrollTo(0, 0); },
+  list, menu, close: closeSheet, yes: () => { closeSheet(); const f = onYes; onYes = null; if (f) f(); },
+  open: v => { open = v; form = null; closeSheet(); render(); scrollTo(0, 0); }, film: () => $(".film").classList.toggle("all"),
+  w: v => bump("w", +v), r: v => bump("r", +v), pad: openPad,
+  key: v => { if (v === "del") pad.s = pad.s.slice(0, -1); else if (v === ",") { if (pad.s && !pad.s.includes(",")) pad.s += ","; } else if (/^\d{0,2}$|^\d{1,3},\d?$/.test(pad.s)) pad.s = pad.s === "0" ? v : pad.s + v; $("#padv").textContent = pad.s || "0"; },
+  padok: () => {
+    const v = num(pad.s), k = pad.k;
+    if (k === "bw") { if (!(v > 30 && v < 250)) { toast("Вес тела от 30 до 250 кг"); return; } const d = iso(); S.weights = S.weights.filter(w => w.d !== d); S.weights.push({ d, v }); touch(d); save(); closeSheet(); render(); toast("Вес записан"); return; }
+    if (pad.s) { if (!okSet(open, k === "w" ? v : 0, k === "r" ? v : 1)) { toast(k === "w" ? "Вес до 400 кг" : EX[open].timed ? "От 1 до 600 секунд" : "От 1 до 100 повторов"); return; } form[k] = v; }
+    closeSheet(); render();
+  },
+  set: () => { if (Date.now() - lastTap < 700) return; lastTap = Date.now(); addSet(open, EX[open].timed ? 0 : form.w, form.r); },   // двойное касание не запишет два подхода
+  chip: v => { const i = +v; if (form.edit === i) form = null; else { const s = setsOf(open, S.W.d)[i]; form = { e: open, w: s.w, r: s.r, edit: i }; } render(); },
+  saveset: () => editSet(open, form.edit, form.w, form.r), drop: () => dropSet(open, form.edit), undo: () => { closeSheet(); dropSet(open, setsOf(open, S.W.d).length - 1); },
+  again: () => { form.more = 1; render(); },
+  work: () => { startTimer(form.r, "Держи", "work", open); render(); }, early: () => { const T = S.T, s = Math.max(1, Math.round((Date.now() - (T.end - T.sec * 1000)) / 1000)); S.T = null; addSet(T.e, 0, s); },
+  plus: () => { S.T.end = Math.max(S.T.end, Date.now()) + 30000; S.T.sec += 30; delete S.T.rung; save(); drawTimer(); }, stop: () => { S.T = null; save(); render(); },
+  skip: () => { S.skips.push({ d: S.W.d, e: open }); touch(S.W.d); S.T = null; open = nextEx() || open; form = null; save(); closeSheet(); render(); scrollTo(0, 0); },
+  unskip: () => { S.skips = S.skips.filter(s => !(s.d === S.W.d && s.e === open)); touch(S.W.d); form = null; save(); closeSheet(); render(); },
+  note: () => { sheet(`<h2>Заметка</h2><textarea id="nt" rows="4" maxlength="500" aria-label="Заметка" placeholder="Болит, тяжело, неудобно…"></textarea><div class="two"><button data-a="close">Отмена</button><button class="go" data-a="notesave">Сохранить</button></div>`, true); $("#nt").focus(); },
+  notesave: () => { const t = $("#nt").value.trim(); if (!t) { toast("Заметка пустая"); return; } S.notes.push({ d: S.W.d, e: open, t }); touch(S.W.d); save(); closeSheet(); toast("Заметка сохранена"); },
+  finish: () => { const left = exs(S.W.n).filter(e => !done(e)).length; if (left) ask("Закончить тренировку?", `Не сделано упражнений: ${left}. Записанные подходы сохранятся.`, "Закончить", finish); else { closeSheet(); finish(); } },
+  send: () => sendReport(false), sendall: () => sendReport(true), backup, kegel,
+  clip: async () => { let t = ""; try { t = await navigator.clipboard.readText(); } catch (e) { /* нет доступа: вставит вручную */ } if (/GYMW/.test(t)) { load(t); return; } sheet(`<h2>Вставь сообщение</h2><textarea id="nt" rows="4" aria-label="Сообщение GYMW" placeholder="GYMW {…}"></textarea><div class="two"><button data-a="close">Отмена</button><button class="go" data-a="paste">Загрузить</button></div>`, true); },
+  paste: () => { const t = $("#nt").value; if (!/GYMW/.test(t)) { toast("Нужно сообщение, которое начинается с GYMW"); return; } closeSheet(); load(t); },
+  link: async () => { try { await navigator.clipboard.writeText(location.origin + location.pathname); toast("Ссылка скопирована, вставь её в Safari"); } catch (e) { toast("Скопируй адрес вручную"); } },
   file: () => { const i = document.createElement("input"); i.type = "file"; i.accept = ".json,application/json"; i.onchange = async () => i.files[0] && load(await i.files[0].text()); i.click(); },
 };
 document.addEventListener("click", e => {
+  if (e.target.id === "sheet") { closeSheet(); return; }
   const b = e.target.closest("[data-a]"); if (!b) return;
   if (!audio) { const A = window.AudioContext || window.webkitAudioContext; if (A) audio = new A(); } if (audio && audio.state !== "running") audio.resume().catch(() => {});
   ACT[b.dataset.a](b.dataset.v);
 });
-document.addEventListener("input", e => { if (form && e.target.id === "w") form.w = num(e.target.value) || 0; if (form && e.target.id === "r") form.r = parseInt(e.target.value) || 0; });
-document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") { drawTimer(); wake(); } });
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") { drawTimer(); wake(); if (!S.W && !K && !$("#sheet").open) render(); } });
 setInterval(() => S.T && drawTimer(), 250);
-if (S.W) { open = nextEx(); wake(); }
+if (S.W && S.W.d !== iso()) { if (exs(S.W.n).some(e => setsOf(e, S.W.d).length)) mini = true; else { S.W = S.T = null; save(); } }
+if (S.W) wake();
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
-if ("serviceWorker" in navigator) { navigator.serviceWorker.register("sw.js").catch(console.error); navigator.serviceWorker.addEventListener("controllerchange", () => tab === "more" && offline()); }
+if ("serviceWorker" in navigator) {
+  const had = !!navigator.serviceWorker.controller; navigator.serviceWorker.register("sw.js").catch(console.error);
+  navigator.serviceWorker.addEventListener("controllerchange", () => { if (had && !S.W && !K && !$("#sheet").open) location.reload(); else if (tab === "more") offline(); });
+}
 render();
