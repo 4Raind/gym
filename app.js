@@ -84,7 +84,7 @@ function finish() {
     touch(d);
     result = { n, d, sets: list.reduce((a, e) => a + setsOf(e, d).length, 0), min: t0 && d === iso() ? Math.round((Date.now() - t0) / 6e4) : 0,
       up: list.filter(e => { const p = last(e, d), b = best(setsOf(e, d)); return p && (b.w > p.w || (b.w === p.w && b.r > p.r)); }) };
-  } else toast("Подходов не было, тренировка не записана");
+  } else toast("Тренировка отменена");
   S.W = S.T = open = form = page = pick = null; mini = false; tab = "today"; save(); render(); scrollTo(0, 0);
 }
 
@@ -183,7 +183,16 @@ async function saveClips(j) {
 async function readClips() {
   try { const r = await (await caches.open("my-kegel")).match("media/my.json"); if (r) { clips = await r.json(); if (tab === "kegel" && !K) render(); } } catch (e) { /* роликов ещё нет */ }
 }
+// GYMS: все записи одним сообщением Telegram, даты сжаты до ГГММДД
+function unpack(o) {
+  const D = x => `20${x.slice(0, 2)}-${x.slice(2, 4)}-${x.slice(4)}`, log = {}, coach = {};
+  for (const e in o.L) log[e] = Object.entries(o.L[e]).sort().flatMap(([d, l]) => l.map(([w, r]) => ({ d: D(d), w, r })));
+  for (const e in o.C) { const [w, r, note, from] = o.C[e]; coach[e] = { w, r, note, from: D(from) }; }
+  return { gymStart: 1, start: D(o.s), next_day: o.n, log, coach, sessions: o.S.map(([d, day]) => ({ d: D(d), day })), weights: o.B.map(([d, v]) => ({ d: D(d), v })) };
+}
 function load(text, sure) {
+  const q = /GYMS\s*(\{[\s\S]*\})/.exec(text);
+  if (q) { let o; try { o = JSON.stringify(unpack(JSON.parse(q[1]))); } catch (e) { say("Сообщение не подошло", "Скопируй в чате с ботом сообщение GYMS целиком."); return; } load(o); return; }
   const m = /GYMW\s*(\{[\s\S]*\})/.exec(text);
   let j; try { j = JSON.parse(m ? m[1] : text); } catch (e) { say("Файл не подошёл", "Нужен файл gym-start.json или gym-kegel.json из чата с ботом."); return; }
   if (m) { const c = cleanCoach(j); S.coach = { ...S.coach, ...c }; save(); render(); toast("Новые веса загружены: " + Object.keys(c).length); return; }
@@ -231,13 +240,13 @@ function weekStrip() {
 }
 function vHome() {
   if (result) return vResult();
-  const empty = !Object.keys(S.log).length && !S.W, d = dayBy(S.W ? S.W.n : pick || S.next_day), list = exs(d.n), sets = list.reduce((a, e) => a + EX[e].n, 0), dirty = Object.keys(S.dirty).sort();
+  const empty = !Object.keys(S.log).length, idle = S.W && !exs(S.W.n).some(e => setsOf(e, S.W.d).length), d = dayBy(S.W ? S.W.n : pick || S.next_day), list = exs(d.n), sets = list.reduce((a, e) => a + EX[e].n, 0), dirty = Object.keys(S.dirty).sort();
   const date = new Date().toLocaleDateString("ru-RU", { weekday: "long", day: "numeric", month: "long" });
   return `<header class="hero"><p class="tag">${esc(date[0].toUpperCase() + date.slice(1))}</p><h1 aria-label="${esc(name(d))}"><span class="giant" style="--n:${big(d).length}">${esc(big(d))}</span></h1><p class="dim">${d === LIGHT ? "" : `День ${d.n}. `}${esc(parts(d)[1])}</p></header>
   ${weekStrip()}
-  ${S.W ? `<button class="go" data-a="resume">Продолжить тренировку</button><button class="plain" data-a="finish">Закончить${S.W.d !== iso() ? " тренировку от " + nice(S.W.d) : ""}</button>`
+  ${S.W ? `<button class="go" data-a="resume">Продолжить тренировку</button><button class="plain" data-a="finish">${idle ? "Отменить и выбрать другой день" : "Закончить" + (S.W.d !== iso() ? " тренировку от " + nice(S.W.d) : "")}</button>`
     : `<button class="go" data-a="start" data-v="${d.n}">Начать тренировку</button><p class="dim mid">${list.length} ${plural(list.length, "упражнение", "упражнения", "упражнений")}, ${nSets(sets)}, около ${sets * 3} минут</p>`}
-  ${empty ? `<section class="note"><b>Перенеси свои тренировки</b><p>Бот прислал файл gym-start.json. Сохрани его в «Файлы» и загрузи сюда.</p><button data-a="file">Загрузить файл</button></section>` : ""}
+  ${empty ? `<section class="note"><b>Перенеси свои тренировки</b><p>Скопируй в чате с ботом сообщение, которое начинается с GYMS, и вставь сюда.</p><button data-a="clip">Вставить скопированное</button></section>` : ""}
   ${dirty.length && !S.W ? `<section class="note"><b>Отчёт не отправлен</b><p>${dirty.map(nice).join(", ")}. Нужен интернет.</p><button data-a="send">Отправить Claude</button></section>` : ""}
   ${S.W ? "" : `<div class="seg" role="group" aria-label="Выбор дня">${[...DAYS, LIGHT].map(z => `<button data-a="pick" data-v="${z.n}" aria-pressed="${z === d}">${z === LIGHT ? "Лёгкий" : esc(parts(z)[0].split(" ")[0])}</button>`).join("")}</div>`}
   <ul class="list">${list.map(e => { const t = target(e, S.W ? S.W.d : iso()), x = EX[e]; return `<li><button data-a="look" data-v="${e}">${thumb(e)}<span><b>${esc(x.name)}</b><small>${x.timed ? t.r + " секунд" : wWord(e, t.w)}, ${nSets(x.n)}</small></span>${ic("go", 18)}</button></li>`; }).join("")}</ul>`;
@@ -379,10 +388,10 @@ const ACT = {
   unskip: () => { S.skips = S.skips.filter(s => !(s.d === S.W.d && s.e === open)); touch(S.W.d); form = null; save(); closeSheet(); render(); },
   note: () => { sheet(`<h2>Заметка</h2><textarea id="nt" rows="4" maxlength="500" aria-label="Заметка" placeholder="Болит, тяжело, неудобно…"></textarea><div class="two"><button data-a="close">Отмена</button><button class="go" data-a="notesave">Сохранить</button></div>`, true); $("#nt").focus(); },
   notesave: () => { const t = $("#nt").value.trim(); if (!t) { toast("Заметка пустая"); return; } S.notes.push({ d: S.W.d, e: open, t }); touch(S.W.d); save(); closeSheet(); toast("Заметка сохранена"); },
-  finish: () => { const left = exs(S.W.n).filter(e => !done(e)).length; if (left) ask("Закончить тренировку?", `Не сделано упражнений: ${left}. Записанные подходы сохранятся.`, "Закончить", finish); else { closeSheet(); finish(); } },
+  finish: () => { if (!exs(S.W.n).some(e => setsOf(e, S.W.d).length)) { closeSheet(); finish(); return; } const left = exs(S.W.n).filter(e => !done(e)).length; if (left) ask("Закончить тренировку?", `Не сделано упражнений: ${left}. Записанные подходы сохранятся.`, "Закончить", finish); else { closeSheet(); finish(); } },
   send: () => sendReport(false), sendall: () => sendReport(true), backup, kegel,
-  clip: async () => { let t = ""; try { t = await navigator.clipboard.readText(); } catch (e) { /* нет доступа: вставит вручную */ } if (/GYMW/.test(t)) { load(t); return; } sheet(`<h2>Вставь сообщение</h2><textarea id="nt" rows="4" aria-label="Сообщение GYMW" placeholder="GYMW {…}"></textarea><div class="two"><button data-a="close">Отмена</button><button class="go" data-a="paste">Загрузить</button></div>`, true); },
-  paste: () => { const t = $("#nt").value; if (!/GYMW/.test(t)) { toast("Нужно сообщение, которое начинается с GYMW"); return; } closeSheet(); load(t); },
+  clip: async () => { let t = ""; try { t = await navigator.clipboard.readText(); } catch (e) { /* нет доступа: вставит вручную */ } if (/GYM[WS]/.test(t)) { load(t); return; } sheet(`<h2>Вставь сообщение</h2><textarea id="nt" rows="4" aria-label="Сообщение от бота" placeholder="GYM…"></textarea><div class="two"><button data-a="close">Отмена</button><button class="go" data-a="paste">Загрузить</button></div>`, true); },
+  paste: () => { const t = $("#nt").value; if (!/GYM[WS]/.test(t)) { toast("Нужно сообщение, которое начинается с GYMW или GYMS"); return; } closeSheet(); load(t); },
   link: async () => { try { await navigator.clipboard.writeText(location.origin + location.pathname); toast("Ссылка скопирована, вставь её в Safari"); } catch (e) { toast("Скопируй адрес вручную"); } },
   file: () => { const i = $("#file"); i.value = ""; i.click(); },
   upd: async () => {
