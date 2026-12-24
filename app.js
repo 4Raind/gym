@@ -126,32 +126,40 @@ function pack(d) {
   const ses = S.sessions.filter(s => s.d === d).map(s => s.day), bw = S.weights.filter(w => w.d === d).pop();
   return { d, ses, log, skips: S.skips.filter(s => s.d === d).map(s => s.e), notes: S.notes.filter(n => n.d === d).map(n => [n.e, n.t]), bw: bw ? bw.v : null, next: S.next_day };
 }
-function reportText(dates) {
-  const lines = ["🏋️ Отчёт из приложения"];
-  const code = "\nGYM1 " + JSON.stringify(dates.map(pack));
-  for (const p of dates.map(pack)) {
-    lines.push("", nice(p.d) + (p.ses.length ? ". " + p.ses.map(n => dayBy(n).title).join(", ") : ""));
-    for (const e in p.log) lines.push("• " + EX[e].name + ": " + p.log[e].map(([w, r]) => show(e, { w, r })).join(", "));
-    if (p.bw) lines.push("Вес: " + kg(p.bw) + " кг");
-  }
-  const human = lines.join("\n");
-  return human.length + code.length < 3900 ? human + "\n" + code : lines[0] + "\n" + code;
+// Отчёт обычным текстом. Бот читает его в report_text.py: менять формат только вместе с ним
+const dmy = d => d.split("-").reverse().join("."), one = x => x.replace(/\s+/g, " ").trim();
+function dayText(d) {
+  const p = pack(d), out = [`🏋️ 30 MASS, ${dmy(d)}`];
+  for (const n of p.ses) out.push(n === LIGHT.n ? "Лёгкий день" : name(dayBy(n)));
+  out.push(""); let k = 0;
+  for (const e in p.log) { k += p.log[e].length; out.push(EX[e].name + ": " + p.log[e].map(([w, r]) => (w ? kg(w) + "×" : "") + r + (EX[e].timed ? " с" : "")).join(", ")); }
+  if (p.skips.length) out.push("Не делал: " + p.skips.map(e => EX[e].name).join("; "));
+  if (p.bw) out.push(`Вес тела: ${kg(p.bw)} кг`);
+  for (const [e, t] of p.notes) if (one(t)) out.push(e ? `Заметка [${EX[e].name}]: ${one(t)}` : `Заметка: ${one(t)}`);
+  if (p.ses.length) out.push(`Дальше: ${name(dayBy(p.next))}`);
+  out.push(`Всего подходов: ${k}`); return out.join("\n");
 }
-async function sendReport(all) {
-  let dates = (all ? [...new Set([...Object.values(S.log).flat().map(r => r.d), ...S.weights.map(w => w.d), ...S.notes.map(n => n.d), ...S.skips.map(s => s.d)])].filter(d => d >= daysAgo(7)) : Object.keys(S.dirty)).sort();
-  if (!dates.length) { toast("Пока отправлять нечего"); return; }
-  let part = dates.slice();   // лимит Telegram: 4096 знаков в сообщении
-  while (part.length > 1 && reportText(part).length > 3900) part.pop();
-  const text = reportText(part);
+const reportText = dates => dates.map(dayText).join("\n\n");
+const allDates = () => [...new Set([...Object.values(S.log).flat().map(r => r.d), ...S.weights.map(w => w.d), ...S.notes.map(n => n.d), ...S.skips.map(s => s.d)])].sort();
+const reportDates = week => { const own = Object.keys(S.dirty).sort(), all = allDates(); return week ? all.filter(d => d >= daysAgo(7)) : own.length ? own : all.slice(-1); };
+async function sendReport(week, share) {
+  const dates = reportDates(week); if (!dates.length) { toast("Пока отправлять нечего"); return; }
+  const part = dates.slice(); while (part.length > 1 && reportText(part).length > 3900) part.pop();   // лимит Telegram: 4096 знаков
+  const text = reportText(part), left = dates.length - part.length;
   if (text.length > 4000) { toast("Отчёт слишком длинный: сократи заметки за этот день"); return; }
-  const before = JSON.stringify(part.map(pack));
-  try {
-    if (navigator.share) await navigator.share({ text });
-    else { await navigator.clipboard.writeText(text); toast("Отчёт скопирован: вставь его в чат с ботом"); }
-  } catch (e) { if (e.name !== "AbortError") toast("Не получилось открыть отправку"); return; }
-  if (JSON.stringify(part.map(pack)) === before) part.forEach(d => delete S.dirty[d]);
-  save(); render();
-  if (part.length < dates.length) toast("Дней много: нажми ещё раз, чтобы отправить остальные");
+  try { if (share && navigator.share) await navigator.share({ text }); else await navigator.clipboard.writeText(text); }
+  catch (e) { if (e.name !== "AbortError") sheet(`<h2>Скопируй вручную</h2><textarea rows="9" readonly aria-label="Отчёт">${esc(text)}</textarea><button class="full" data-a="close">Закрыть</button>`, true); return; }
+  part.forEach(d => delete S.dirty[d]); save(); render();
+  if (!share) sheet(`<h2>Отчёт скопирован</h2><p class="dim">Открой чат с ботом, вставь и отправь.${left ? ` Дней много, осталось ещё ${left}: потом скопируй ещё раз.` : ""}</p><button class="go" data-a="tg">Открыть Telegram</button><button class="plain" data-a="close">Закрыть</button>`);
+}
+// Веса от Claude текстом: «Жим лёжа: 55×8. Пояснение»
+function readWeights(text) {
+  const h = /Веса для 30 MASS, (\d\d)\.(\d\d)\.(\d{4})/.exec(text), n = /Всего упражнений: (\d+)/.exec(text), keys = Object.fromEntries(Object.keys(EX).map(e => [EX[e].name, e])), out = {};
+  for (const l of text.split("\n")) {
+    const i = l.indexOf(": "), e = keys[l.slice(0, i).trim()], m = /^(?:(\d+(?:,\d+)?) кг|(?:(\d+(?:,\d+)?)×)?(\d+))(?:\. (.*))?$/.exec(l.slice(i + 2).trim()); if (!e || !m) continue;
+    const w = m[1] || m[2]; out[e] = { w: w ? Number(w.replace(",", ".")) : EX[e].own ? 0 : null, r: m[3] ? Number(m[3]) : null, note: m[4] || "", from: `${h[3]}-${h[2]}-${h[1]}` };
+  }
+  return n && Number(n[1]) === Object.keys(out).length ? out : null;
 }
 
 // ---------- загрузка: перенос из бота, копия, веса от Claude ----------
@@ -193,6 +201,10 @@ function unpack(o) {
 function load(text, sure) {
   const q = /GYMS\s*(\{[\s\S]*\})/.exec(text);
   if (q) { let o; try { o = JSON.stringify(unpack(JSON.parse(q[1]))); } catch (e) { say("Сообщение не подошло", "Скопируй в чате с ботом сообщение GYMS целиком."); return; } load(o); return; }
+  if (/Веса для 30 MASS/.test(text)) {
+    const c = readWeights(text.replace(/\r/g, "")); if (!c) { say("Вставилось не целиком", "Нажми в чате с ботом на сообщение с весами ещё раз и вставь снова."); return; }
+    S.coach = { ...S.coach, ...cleanCoach(c) }; save(); render(); toast("Новые веса загружены: " + Object.keys(c).length); return;
+  }
   const m = /GYMW\s*(\{[\s\S]*\})/.exec(text);
   let j; try { j = JSON.parse(m ? m[1] : text); } catch (e) { say("Файл не подошёл", "Нужен файл gym-start.json или gym-kegel.json из чата с ботом."); return; }
   if (m) { const c = cleanCoach(j); S.coach = { ...S.coach, ...c }; save(); render(); toast("Новые веса загружены: " + Object.keys(c).length); return; }
@@ -247,7 +259,7 @@ function vHome() {
   ${S.W ? `<button class="go" data-a="resume">Продолжить тренировку</button><button class="plain" data-a="finish">${idle ? "Отменить и выбрать другой день" : "Закончить" + (S.W.d !== iso() ? " тренировку от " + nice(S.W.d) : "")}</button>`
     : `<button class="go" data-a="start" data-v="${d.n}">Начать тренировку</button><p class="dim mid">${list.length} ${plural(list.length, "упражнение", "упражнения", "упражнений")}, ${nSets(sets)}, около ${sets * 3} минут</p>`}
   ${empty ? `<section class="note"><b>Перенеси свои тренировки</b><p>Скопируй в чате с ботом сообщение, которое начинается с GYMS, и вставь сюда.</p><button data-a="clip">Вставить скопированное</button></section>` : ""}
-  ${dirty.length && !S.W ? `<section class="note"><b>Отчёт не отправлен</b><p>${dirty.map(nice).join(", ")}. Нужен интернет.</p><button data-a="send">Отправить Claude</button></section>` : ""}
+  ${dirty.length && !S.W ? `<section class="note"><b>Отчёт не отправлен</b><p>${dirty.map(nice).join(", ")}. Скопируй и вставь в чат с ботом.</p><button data-a="send">Скопировать отчёт</button></section>` : ""}
   ${S.W ? "" : `<div class="seg" role="group" aria-label="Выбор дня">${[...DAYS, LIGHT].map(z => `<button data-a="pick" data-v="${z.n}" aria-pressed="${z === d}">${z === LIGHT ? "Лёгкий" : esc(parts(z)[0].split(" ")[0])}</button>`).join("")}</div>`}
   <ul class="list">${list.map(e => { const t = target(e, S.W ? S.W.d : iso()), x = EX[e]; return `<li><button data-a="look" data-v="${e}">${thumb(e)}<span><b>${esc(x.name)}</b><small>${x.timed ? t.r + " секунд" : wWord(e, t.w)}, ${nSets(x.n)}</small></span>${ic("go", 18)}</button></li>`; }).join("")}</ul>`;
 }
@@ -255,7 +267,7 @@ function vResult() {
   const R = result;
   return `<header class="hero"><p class="tag">${esc(name(dayBy(R.n)))}</p><h1>Тренировка записана</h1></header>
   <div class="nums"><p><b>${R.sets}</b>${plural(R.sets, "подход", "подхода", "подходов")}</p>${R.min ? `<p><b>${R.min}</b>${plural(R.min, "минута", "минуты", "минут")}</p>` : ""}<p><b>${R.up.length}</b>${plural(R.up.length, "улучшение", "улучшения", "улучшений")}</p></div>
-  <button class="go" data-a="send">Отправить отчёт Claude</button><p class="dim mid">Выбери Telegram и чат с ботом</p><button class="plain" data-a="home">На главную</button>
+  <button class="go" data-a="send">Скопировать отчёт</button><p class="dim mid">Вставь его в чат с ботом</p><button class="plain" data-a="home">На главную</button>
   ${R.up.length ? `<h2>Стало лучше</h2><ul class="list">${R.up.map(e => `<li><button data-a="look" data-v="${e}">${thumb(e)}<span><b>${esc(EX[e].name)}</b><small>${show(e, last(e, R.d))} → <b class="ok">${show(e, best(setsOf(e, R.d)))}</b></small></span>${ic("go", 18)}</button></li>`).join("")}</ul>` : ""}
   <p>Поешь с белком в ближайшие 1–2 часа и выпей креатин, если ещё не пил.</p>`;
 }
@@ -311,12 +323,12 @@ const vKegel = () => `<header class="top"><h1>Кегель</h1><p class="dim">10
   <button class="${K ? "" : "go"} full" data-a="kegel">${K ? "Остановить" : "Начать"}</button>
   ${K ? "" : vClips()}
   <section class="tech"><h2>Как делать</h2><ul class="cues"><li>Подтяни промежность вверх и внутрь</li><li>Ягодицы, пресс и бёдра расслаблены</li><li>Дыхание не задерживай</li></ul></section><img class="zone" src="media/kegel_zone.png" alt="Где напрягать: промежность, между мошонкой и задним проходом">`;
-const vMore = () => { const dirty = Object.keys(S.dirty).sort(); return `<header class="top"><h1>Данные</h1></header>
-  <h2>Отчёт для Claude</h2><p class="dim">${dirty.length ? "Не отправлено: " + dirty.map(nice).join(", ") : "Всё отправлено"}</p>
-  <button class="${dirty.length ? "go" : ""} full" data-a="send">Отправить отчёт</button><button class="plain" data-a="sendall">Отправить ещё раз за 7 дней</button>
-  <h2>Веса от Claude</h2><p class="dim">Скопируй в чате с ботом сообщение, которое начинается с GYMW.</p><button class="full" data-a="clip">Вставить скопированное</button>
-  <h2>Копия записей</h2><p class="dim">Записи лежат только в этом телефоне. Раз в неделю сохраняй копию.</p><div class="two"><button data-a="backup">Сохранить</button><button data-a="file">Загрузить</button></div>
-  <h2>Приложение</h2><p class="dim" id="off"></p><button class="full" data-a="upd">Проверить обновление</button>`; };
+let extra = false;
+const vMore = () => { const dirty = Object.keys(S.dirty).length, dates = reportDates(); return `<header class="top"><h1>Данные</h1></header>
+  <section class="xfer"><h2>В Telegram</h2>${dates.length ? `<pre>${esc(reportText(dates))}</pre><button class="${dirty ? "go" : "full"}" data-a="send">${dirty ? "Скопировать отчёт" : "Скопировать ещё раз"}</button><p class="dim mid">${dirty ? "Вставь его в чат с ботом" : "Этот отчёт ты уже копировал"}</p>` : `<p class="dim">Здесь появится отчёт после первой тренировки.</p>`}</section>
+  <section class="xfer"><h2>Из Telegram</h2><p class="dim">Нажми в чате с ботом на сообщение с весами или тренировками, оно скопируется целиком.</p><button class="full" data-a="clip">Вставить из Telegram</button></section>
+  <button class="plain gap" data-a="extra" aria-expanded="${extra}">${extra ? "Скрыть" : "Ещё: копия записей, обновление"}</button>
+  ${extra ? `<div class="menu"><button data-a="sendall">Скопировать отчёт за 7 дней</button><button data-a="share">Отправить через «Поделиться»</button><button data-a="backup">Сохранить копию записей</button><button data-a="file">Загрузить файл</button><button data-a="upd">Проверить обновление</button></div><p class="dim mid" id="off"></p>` : ""}`; };
 const vInstall = () => `<header class="top"><img src="icon-180.png" width="84" height="84" alt="" class="logo"><h1>Поставь 30&nbsp;MASS на&nbsp;экран</h1><p class="dim">Это нужно один раз. Потом интернет не понадобится.</p></header>
   <ol class="how"><li>Открой эту страницу в Safari</li><li>Нажми «Поделиться» ${ic("more")}</li><li>Выбери «На экран „Домой“»</li><li>Нажми «Добавить» и открой 30 MASS с экрана</li></ol><button class="full" data-a="link">Скопировать ссылку для Safari</button>`;
 
@@ -389,9 +401,10 @@ const ACT = {
   note: () => { sheet(`<h2>Заметка</h2><textarea id="nt" rows="4" maxlength="500" aria-label="Заметка" placeholder="Болит, тяжело, неудобно…"></textarea><div class="two"><button data-a="close">Отмена</button><button class="go" data-a="notesave">Сохранить</button></div>`, true); $("#nt").focus(); },
   notesave: () => { const t = $("#nt").value.trim(); if (!t) { toast("Заметка пустая"); return; } S.notes.push({ d: S.W.d, e: open, t }); touch(S.W.d); save(); closeSheet(); toast("Заметка сохранена"); },
   finish: () => { if (!exs(S.W.n).some(e => setsOf(e, S.W.d).length)) { closeSheet(); finish(); return; } const left = exs(S.W.n).filter(e => !done(e)).length; if (left) ask("Закончить тренировку?", `Не сделано упражнений: ${left}. Записанные подходы сохранятся.`, "Закончить", finish); else { closeSheet(); finish(); } },
-  send: () => sendReport(false), sendall: () => sendReport(true), backup, kegel,
-  clip: async () => { let t = ""; try { t = await navigator.clipboard.readText(); } catch (e) { /* нет доступа: вставит вручную */ } if (/GYM[WS]/.test(t)) { load(t); return; } sheet(`<h2>Вставь сообщение</h2><textarea id="nt" rows="4" aria-label="Сообщение от бота" placeholder="GYM…"></textarea><div class="two"><button data-a="close">Отмена</button><button class="go" data-a="paste">Загрузить</button></div>`, true); },
-  paste: () => { const t = $("#nt").value; if (!/GYM[WS]/.test(t)) { toast("Нужно сообщение, которое начинается с GYMW или GYMS"); return; } closeSheet(); load(t); },
+  send: () => sendReport(false), sendall: () => sendReport(true), share: () => sendReport(false, true),
+  extra: () => { extra = !extra; render(); }, tg: () => { closeSheet(); location.href = "tg://"; }, backup, kegel,
+  clip: async () => { let t = ""; try { t = await navigator.clipboard.readText(); } catch (e) { /* нет доступа: вставит вручную */ } if (/GYM[WS]|Веса для 30 MASS/.test(t)) { load(t); return; } sheet(`<h2>Вставь сообщение</h2><textarea id="nt" rows="4" aria-label="Сообщение от бота" placeholder="GYM…"></textarea><div class="two"><button data-a="close">Отмена</button><button class="go" data-a="paste">Загрузить</button></div>`, true); },
+  paste: () => { const t = $("#nt").value; if (!/GYM[WS]|Веса для 30 MASS/.test(t)) { toast("Это не сообщение бота для приложения"); return; } closeSheet(); load(t); },
   link: async () => { try { await navigator.clipboard.writeText(location.origin + location.pathname); toast("Ссылка скопирована, вставь её в Safari"); } catch (e) { toast("Скопируй адрес вручную"); } },
   file: () => { const i = $("#file"); i.value = ""; i.click(); },
   upd: async () => {
