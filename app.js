@@ -9,7 +9,7 @@ const nice = d => d.slice(8) + "." + d.slice(5, 7);
 const daysAgo = n => { const t = new Date(); t.setDate(t.getDate() - n); return iso(t); };
 
 // ---------- данные: всё лежит в телефоне ----------
-const EMPTY = { start: null, next_day: 1, log: {}, sessions: [], weights: [], skips: [], notes: [], coach: {}, dirty: {}, W: null, T: null };
+const EMPTY = { start: null, next_day: 1, log: {}, sessions: [], weights: [], skips: [], notes: [], coach: {}, dirty: {}, extra: null, W: null, T: null };
 let S = { ...EMPTY };
 try { S = { ...EMPTY, ...JSON.parse(localStorage.getItem(KEY) || "{}") }; } catch (e) { console.error(e); }
 let tab = "today", open = null, form = null, page = null, mini = false, pick = null, result = null, lastTap = 0;
@@ -22,7 +22,20 @@ const touch = d => { S.dirty[d] = 1; };
 // ---------- логика тренировки (та же, что в боте) ----------
 const dayBy = n => [...DAYS, LIGHT].find(d => d.n === n);
 const week = () => S.start ? Math.max(1, Math.floor((new Date(iso()) - new Date(S.start)) / 6048e5) + 1) : 1;
-const exs = n => dayBy(n).ex.filter(e => e !== "rdl" || week() >= 3);
+const plan = n => dayBy(n).ex.filter(e => e !== "rdl" || week() >= 3);
+const moved = n => (S.extra || []).filter(x => x.n === n).map(x => x.e).filter(e => !plan(n).includes(e));
+const exs = n => [...plan(n), ...moved(n)];
+// Не успел сделать: упражнения переходят на две следующие тренировки, поровну и туда, где эта мышца занята меньше. Переносим один раз
+function carry(n, d) {
+  if (n === LIGHT.n) return [];
+  const left = plan(n).filter(e => !setsOf(e, d).length && !skipped(e, d)), ds = [1, 2].map(k => (n - 1 + k) % DAYS.length + 1), cap = Math.ceil(left.length / 2);
+  S.extra = (S.extra || []).filter(x => x.n !== n);
+  const load = (e, k) => plan(k).filter(o => EX[o].prim.some(m => EX[e].prim.includes(m))).length, gap = e => Math.abs(load(e, ds[0]) - load(e, ds[1]));
+  return left.sort((a, b) => gap(b) - gap(a)).flatMap(e => {
+    const to = [...ds].sort((a, b) => load(e, a) - load(e, b)).find(k => !plan(k).includes(e) && moved(k).length < cap); if (!to) return [];
+    S.extra = S.extra.filter(x => x.e !== e); S.extra.push({ e, n: to }); return [{ e, n: to }];
+  });
+}
 const setsOf = (e, d) => (S.log[e] || []).filter(r => r.d === d);
 const skipped = (e, d) => S.skips.some(s => s.d === d && s.e === e);
 const done = e => setsOf(e, S.W.d).length >= EX[e].n || skipped(e, S.W.d);
@@ -78,11 +91,13 @@ function dropSet(e, i) {
 }
 function finish() {
   const { n, d, t0 } = S.W, list = exs(n).filter(e => setsOf(e, d).length);
+  let went = [];
   if (list.length) {
+    went = carry(n, d);
     if (!S.sessions.some(s => s.d === d && s.day === n)) S.sessions.push({ d, day: n });
     if (n !== LIGHT.n) S.next_day = n % DAYS.length + 1;
     touch(d);
-    result = { n, d, sets: list.reduce((a, e) => a + setsOf(e, d).length, 0), min: t0 && d === iso() ? Math.round((Date.now() - t0) / 6e4) : 0,
+    result = { n, d, went, sets: list.reduce((a, e) => a + setsOf(e, d).length, 0), min: t0 && d === iso() ? Math.round((Date.now() - t0) / 6e4) : 0,
       up: list.filter(e => { const p = last(e, d), b = best(setsOf(e, d)); return p && (b.w > p.w || (b.w === p.w && b.r > p.r)); }) };
   } else toast("Тренировка отменена");
   S.W = S.T = open = form = page = pick = null; mini = false; tab = "today"; save(); render(); scrollTo(0, 0);
@@ -215,6 +230,7 @@ function load(text, sure) {
   const day = n => !!dayBy(n);
   S = { ...EMPTY, dirty: {}, log, start: isDate(j.start) ? j.start : iso(), next_day: DAYS.some(d => d.n === j.next_day) ? j.next_day : 1, coach: cleanCoach(j.coach),
     sessions: arr(j.sessions).filter(s => isDate(s.d) && day(s.day)), weights: arr(j.weights).filter(w => isDate(w.d) && w.v > 30 && w.v < 250),
+    extra: arr(j.extra).filter(x => x && EX[x.e] && DAYS.some(z => z.n === x.n)).map(({ e, n }) => ({ e, n })),
     skips: arr(j.skips).filter(s => isDate(s.d) && EX[s.e]), notes: arr(j.notes).filter(n => isDate(n.d)).map(n => ({ d: n.d, e: EX[n.e] ? n.e : null, t: String(n.t).slice(0, 500) })) };
   save(); tab = "today"; page = result = pick = open = form = null; render(); scrollTo(0, 0); toast("Готово, твои тренировки на месте");
 }
@@ -261,13 +277,15 @@ function vHome() {
   ${empty ? `<section class="note"><b>Перенеси свои тренировки</b><p>Скопируй в чате с ботом сообщение, которое начинается с GYMS, и вставь сюда.</p><button data-a="clip">Вставить скопированное</button></section>` : ""}
   ${dirty.length && !S.W ? `<section class="note"><b>Отчёт не отправлен</b><p>${dirty.map(nice).join(", ")}. Скопируй и вставь в чат с ботом.</p><button data-a="send">Скопировать отчёт</button></section>` : ""}
   ${S.W ? "" : `<div class="seg" role="group" aria-label="Выбор дня">${[...DAYS, LIGHT].map(z => `<button data-a="pick" data-v="${z.n}" aria-pressed="${z === d}">${z === LIGHT ? "Лёгкий" : esc(parts(z)[0].split(" ")[0])}</button>`).join("")}</div>`}
-  <ul class="list">${list.map(e => { const t = target(e, S.W ? S.W.d : iso()), x = EX[e]; return `<li><button data-a="look" data-v="${e}">${thumb(e)}<span><b>${esc(x.name)}</b><small>${x.timed ? t.r + " секунд" : wWord(e, t.w)}, ${nSets(x.n)}</small></span>${ic("go", 18)}</button></li>`; }).join("")}</ul>`;
+  <ul class="list">${list.map(e => { const t = target(e, S.W ? S.W.d : iso()), x = EX[e]; return `<li><button data-a="look" data-v="${e}">${thumb(e)}<span><b>${esc(x.name)}</b><small>${x.timed ? t.r + " секунд" : wWord(e, t.w)}, ${nSets(x.n)}${moved(d.n).includes(e) ? '<br><b class="ok">С прошлой тренировки</b>' : ""}</small></span>${ic("go", 18)}</button></li>`; }).join("")}</ul>`;
 }
+const wentText = l => [...new Set(l.map(x => x.n))].map(n => `${name(dayBy(n))}: ${l.filter(x => x.n === n).map(x => EX[x.e].name).join(", ")}`);
 function vResult() {
   const R = result;
   return `<header class="hero"><p class="tag">${esc(name(dayBy(R.n)))}</p><h1>Тренировка записана</h1></header>
   <div class="nums"><p><b>${R.sets}</b>${plural(R.sets, "подход", "подхода", "подходов")}</p>${R.min ? `<p><b>${R.min}</b>${plural(R.min, "минута", "минуты", "минут")}</p>` : ""}<p><b>${R.up.length}</b>${plural(R.up.length, "улучшение", "улучшения", "улучшений")}</p></div>
   <button class="go" data-a="send">Скопировать отчёт</button><p class="dim mid">Вставь его в чат с ботом</p><button class="plain" data-a="home">На главную</button>
+  ${R.went.length ? `<section class="note"><b>Не успел, перенёс дальше</b>${wentText(R.went).map(t => `<p>${esc(t)}</p>`).join("")}</section>` : ""}
   ${R.up.length ? `<h2>Стало лучше</h2><ul class="list">${R.up.map(e => `<li><button data-a="look" data-v="${e}">${thumb(e)}<span><b>${esc(EX[e].name)}</b><small>${show(e, last(e, R.d))} → <b class="ok">${show(e, best(setsOf(e, R.d)))}</b></small></span>${ic("go", 18)}</button></li>`).join("")}</ul>` : ""}
   <p>Поешь с белком в ближайшие 1–2 часа и выпей креатин, если ещё не пил.</p>`;
 }
@@ -400,7 +418,7 @@ const ACT = {
   unskip: () => { S.skips = S.skips.filter(s => !(s.d === S.W.d && s.e === open)); touch(S.W.d); form = null; save(); closeSheet(); render(); },
   note: () => { sheet(`<h2>Заметка</h2><textarea id="nt" rows="4" maxlength="500" aria-label="Заметка" placeholder="Болит, тяжело, неудобно…"></textarea><div class="two"><button data-a="close">Отмена</button><button class="go" data-a="notesave">Сохранить</button></div>`, true); $("#nt").focus(); },
   notesave: () => { const t = $("#nt").value.trim(); if (!t) { toast("Заметка пустая"); return; } S.notes.push({ d: S.W.d, e: open, t }); touch(S.W.d); save(); closeSheet(); toast("Заметка сохранена"); },
-  finish: () => { if (!exs(S.W.n).some(e => setsOf(e, S.W.d).length)) { closeSheet(); finish(); return; } const left = exs(S.W.n).filter(e => !done(e)).length; if (left) ask("Закончить тренировку?", `Не сделано упражнений: ${left}. Записанные подходы сохранятся.`, "Закончить", finish); else { closeSheet(); finish(); } },
+  finish: () => { if (!exs(S.W.n).some(e => setsOf(e, S.W.d).length)) { closeSheet(); finish(); return; } const left = exs(S.W.n).filter(e => !done(e)).length; if (left) ask("Закончить тренировку?", `Не сделано упражнений: ${left}. Их перенесу на следующие тренировки.`, "Закончить", finish); else { closeSheet(); finish(); } },
   send: () => sendReport(false), sendall: () => sendReport(true), share: () => sendReport(false, true),
   extra: () => { extra = !extra; render(); }, tg: () => { closeSheet(); location.href = "tg://"; }, backup, kegel,
   clip: async () => { let t = ""; try { t = await navigator.clipboard.readText(); } catch (e) { /* нет доступа: вставит вручную */ } if (/GYM[WS]|Веса для 30 MASS/.test(t)) { load(t); return; } sheet(`<h2>Вставь сообщение</h2><textarea id="nt" rows="4" aria-label="Сообщение от бота" placeholder="GYM…"></textarea><div class="two"><button data-a="close">Отмена</button><button class="go" data-a="paste">Загрузить</button></div>`, true); },
@@ -431,6 +449,9 @@ document.addEventListener("error", e => {   // если ролик не игра
 }, true);
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") { if (navigator.serviceWorker) navigator.serviceWorker.getRegistration().then(r => r && r.update()).catch(() => {}); drawTimer(); wake(); if (!S.W && !K && !$("#sheet").open) render(); } });
 setInterval(() => S.T && drawTimer(), 250);
+if (!S.extra) {   // первая версия с переносом: разобрать уже законченную последнюю тренировку
+  const l = S.sessions.filter(s => s.d >= daysAgo(7)).sort((a, b) => a.d < b.d ? -1 : 1).pop(); S.extra = []; if (l && Object.values(S.log).some(r => r.some(x => x.d === l.d))) carry(l.day, l.d); save();
+}
 if (S.W && S.W.d !== iso()) { if (exs(S.W.n).some(e => setsOf(e, S.W.d).length)) mini = true; else { S.W = S.T = null; save(); } }
 if (S.W) wake();
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
